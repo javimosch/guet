@@ -1,0 +1,352 @@
+// dashboard.src — `guet dashboard data|html`: the live findings page for hart.
+// `html` prints the (static) template, which paints from window.HART_DATA; `data` prints that JSON from the ledger,
+// the human decisions and the SLA policy. Publishing pushes the template once and then only data (scripts/guet-publish-dashboard.sh).
+type DFind struct {
+	repo       string
+	cve        string
+	team       string
+	owner      string
+	verdict    string
+	severity   string
+	epss       string
+	status     string
+	title      string
+	why        string
+	by         string
+	note       string
+	kev        bool
+	breached   bool
+	first_seen int
+	due        int
+	fixed_at   int
+	eta        int
+	until      int
+	days_over  int
+	reopened   int
+	repo_url   string
+	cve_url    string
+	trace      string
+	links      []DLink
+	dev_only   bool
+}
+
+type DRepo struct {
+	name         string
+	team         string
+	url          string
+	open         int
+	last_ts      int
+	last_by      string
+	last_trigger string
+}
+
+type DLink struct {
+	kind      string
+	ref       string
+	title     string
+	state     string
+	url       string
+	project   string
+	same_repo bool
+}
+
+type DKpi struct {
+	open             int
+	breached         int
+	due_soon         int
+	acked            int
+	accepted         int
+	expired          int
+	fixed_30d        int
+	mttr_days        int
+	oldest_open_days int
+	pending_rules    int
+	repos            int
+}
+
+type DTeam struct {
+	team     string
+	open     int
+	breached int
+	due_soon int
+}
+
+type DAct struct {
+	ts   int
+	kind string
+	repo string
+	cve  string
+	text string
+}
+
+type Dash struct {
+	schema       int
+	generated_at int
+	title        string
+	demo         bool
+	policy       Pol
+	kpis         DKpi
+	teams        []DTeam
+	trend        []Hist
+	findings     []DFind
+	activity     []DAct
+	repos        []DRepo
+	links_at     int
+	links_src    []string
+	pkg_rules    []SevRow
+	approvals    []ApprRec
+}
+
+// dash_repos: every repository guet watches (the last sweep's manifest, so repositories with no findings are listed too), with its
+// open findings and when and by whom it was last scanned (the scan log; a full sweep counts for every repository).
+func dash_repos(sd, finds, updated) {
+	out := []DRepo{}
+	byname := make(map[string]DRepo)
+	order := []string{}
+	if sd != "" {
+		mt := read_file(sd + "/manifest.resolved.json")
+		if mt != "" && json_valid(mt) {
+			for _, r := range parse(mt, Manifest{}).repos {
+				if !has(byname, r.name) {
+					order = append(order, r.name)
+				}
+				byname[r.name] = DRepo{name: r.name, team: r.team, url: r.url, open: 0, last_ts: 0, last_by: "", last_trigger: ""}
+			}
+		}
+	}
+	for _, f := range finds {
+		if !has(byname, f.repo) {
+			order = append(order, f.repo)
+			byname[f.repo] = DRepo{name: f.repo, team: f.team, url: f.repo_url, open: 0, last_ts: 0, last_by: "", last_trigger: ""}
+		}
+		d := byname[f.repo]
+		if d.url == "" {
+			d.url = f.repo_url
+		}
+		if f.status != "fixed" && f.status != "accepted" {
+			d.open = d.open + 1
+		}
+		byname[f.repo] = d
+	}
+	scans := load_scans(sd)
+	for _, n := range sort(order) {
+		d := byname[n]
+		i := len(scans) - 1
+		for i >= 0 {
+			if (scans[i].repo == n || scans[i].repo == "all") && scans[i].result == "ok" {
+				d.last_ts = scans[i].ts
+				d.last_by = scans[i].by
+				d.last_trigger = scans[i].trigger
+				break
+			}
+			i = i - 1
+		}
+		if d.last_ts == 0 {
+			d.last_ts = updated
+			d.last_trigger = "sweep"
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// url_path: "https://host/a/b" -> "a/b"
+func url_path(u) {
+	i := index(u, "://")
+	if i < 0 {
+		return ""
+	}
+	rest := u[i+3:]
+	j := index(rest, "/")
+	if j < 0 {
+		return ""
+	}
+	return rest[j+1:]
+}
+
+// finding_links: the tickets that mention this CVE; those of the finding's own GitLab project first, then open ones.
+func finding_links(doc, repo_url, cve) {
+	out := []DLink{}
+	rp := url_path(repo_url)
+	for _, x := range doc.items {
+		if x.cve != cve {
+			continue
+		}
+		same := rp != "" && x.project == rp
+		out = append(out, DLink{kind: x.kind, ref: x.ref, title: x.title, state: x.state, url: x.url, project: x.project, same_repo: same})
+	}
+	out = sort_by(out, func(a, b) {
+		if a.same_repo != b.same_repo {
+			return a.same_repo
+		}
+		return a.state == "open" && b.state != "open"
+	})
+	if len(out) > 6 {
+		out = out[0:6]
+	}
+	return out
+}
+
+func dash_data(a) {
+	led, td, slaf := triage_paths(a)
+	now := the_now(a)
+	pol := load_pol(slaf)
+	l := load_ledger(led)
+	sd0 := opt(a, "--state-dir")
+	if sd0 == "" {
+		sd0 = env("GUET_STATE_DIR")
+	}
+	ldoc := load_links(sd0)
+	decs := load_decs(td)
+	k := DKpi{open: 0, breached: 0, due_soon: 0, acked: 0, accepted: 0, expired: 0, fixed_30d: 0, mttr_days: 0, oldest_open_days: 0, pending_rules: 0, repos: 0}
+	finds := []DFind{}
+	acts := []DAct{}
+	teams := []DTeam{}
+	repos := make(map[string]bool)
+	fsum := 0
+	nfixed := 0
+	for _, e := range l.entries {
+		repos[e.repo] = true
+		st := eff_status(e, decs, now)
+		due := ent_due(pol, e)
+		d := Dec{id: "", ts: 0, action: "", repo: "", cve: "", by: "", reason: "", until: 0, eta: 0}
+		key := e.repo + "|" + e.cve
+		if has(decs, key) && decs[key].ts >= e.first_seen {
+			d = decs[key]
+		}
+		br := false
+		over := 0
+		if st != "fixed" && st != "accepted" && now > due {
+			br = true
+			over = (now - due) / 86400
+		}
+		acts = append(acts, DAct{ts: e.first_seen, kind: "detected", repo: e.repo, cve: e.cve, text: "detected " + e.repo + " " + e.cve + " (" + e.verdict + ")"})
+		if e.fixed_at > 0 {
+			nfixed = nfixed + 1
+			fsum = fsum + (e.fixed_at-e.first_seen)/86400
+			acts = append(acts, DAct{ts: e.fixed_at, kind: "fixed", repo: e.repo, cve: e.cve, text: "confirmed fixed " + e.repo + " " + e.cve + " after " + str((e.fixed_at-e.first_seen)/86400) + " d"})
+			if now-e.fixed_at <= 30*86400 {
+				k.fixed_30d = k.fixed_30d + 1
+			}
+		}
+		if d.ts > 0 {
+			acts = append(acts, DAct{ts: d.ts, kind: d.action, repo: e.repo, cve: e.cve, text: d.by + " " + d.action + "ed " + e.repo + " " + e.cve})
+		}
+		if st == "fixed" && now-e.fixed_at > 30*86400 {
+			continue
+		}
+		if st != "fixed" {
+			if st == "accepted" {
+				k.accepted = k.accepted + 1
+			} else {
+				k.open = k.open + 1
+				if st == "acked" {
+					k.acked = k.acked + 1
+				}
+				if st == "expired" {
+					k.expired = k.expired + 1
+				}
+				if br {
+					k.breached = k.breached + 1
+				} else if due-now <= pol.warn*86400 {
+					k.due_soon = k.due_soon + 1
+				}
+				if (now-e.first_seen)/86400 > k.oldest_open_days {
+					k.oldest_open_days = (now - e.first_seen) / 86400
+				}
+				ti := -1
+				for i, t := range teams {
+					if t.team == e.team {
+						ti = i
+					}
+				}
+				if ti < 0 {
+					teams = append(teams, DTeam{team: e.team, open: 0, breached: 0, due_soon: 0})
+					ti = len(teams) - 1
+				}
+				teams[ti].open = teams[ti].open + 1
+				if br {
+					teams[ti].breached = teams[ti].breached + 1
+				} else if due-now <= pol.warn*86400 {
+					teams[ti].due_soon = teams[ti].due_soon + 1
+				}
+			}
+		}
+		tr := e.trace
+		if e.fixed_at > 0 {
+			tr = ""
+		}
+		finds = append(finds, DFind{repo: e.repo, cve: e.cve, team: e.team, owner: e.owner, verdict: e.verdict, severity: e.severity, epss: e.epss, status: st, title: e.title, why: e.reason, by: d.by, note: d.reason, kev: e.kev, breached: br, first_seen: e.first_seen, due: due, fixed_at: e.fixed_at, eta: d.eta, until: d.until, days_over: over, reopened: e.reopened, repo_url: e.repo_url, cve_url: cve_url(e.cve), trace: tr, links: finding_links(ldoc, e.repo_url, e.cve), dev_only: e.dev_only})
+	}
+	if nfixed > 0 {
+		k.mttr_days = fsum / nfixed
+	}
+	k.repos = len(keys(repos))
+	fd := opt(a, "--feeds-dir")
+	if fd == "" {
+		fd = env("GUET_FEEDS_DIR")
+	}
+	if fd != "" {
+		k.pending_rules = len(pending_advs(load_snap(fd), false))
+	}
+	teams = sort_by(teams, func(x, y) { return x.breached > y.breached || (x.breached == y.breached && x.open > y.open) })
+	acts = sort_by(acts, func(x, y) { return x.ts > y.ts })
+	if len(acts) > 30 {
+		acts = acts[0:30]
+	}
+	if len(finds) > 3000 {
+		finds = finds[0:3000]
+	}
+	title := opt(a, "--title")
+	if title == "" {
+		title = "Company CVE watch"
+	}
+	sdir := opt(a, "--state-dir")
+	if sdir == "" {
+		sdir = env("GUET_STATE_DIR")
+	}
+	pk := []SevRow{}
+	apl := []ApprRec{}
+	if sdir != "" {
+		if RULES_DIR == "" {
+			RULES_DIR = sdir + "/rules"
+		}
+		if fd != "" {
+			pk = sev_summary(load_snap(fd))
+		}
+		for _, r := range load_approvals(sdir) {
+			r.cves = []string{}
+			apl = append(apl, r)
+		}
+		if len(apl) > 8 {
+			apl = apl[len(apl)-8:]
+		}
+	}
+	return Dash{schema: 1, generated_at: now, title: title, demo: has_flag(a, "--demo"), policy: pol, kpis: k, teams: teams, trend: l.history, findings: finds, activity: acts, repos: dash_repos(sdir, finds, l.updated), links_at: ldoc.updated, links_src: ldoc.sources, pkg_rules: pk, approvals: apl}
+}
+
+func dashboard_cmd(a) {
+	sub := ""
+	if len(a) > 2 {
+		sub = a[2]
+	}
+	if sub == "html" {
+		println(dash_template())
+		exit(0)
+	}
+	if sub == "page" {
+		// one self-contained document: the template with the data inlined (no hart, no fetch), for hosts that embed it (an html widget)
+		tpl := dash_template()
+		data := replace(json(dash_data(a)), "<", "\\u003c")
+		println(replace(tpl, "<script>", "<script>window.HART_DATA=" + data + ";</script>\n<script>"))
+		exit(0)
+	}
+	if sub == "data" {
+		println(json(dash_data(a)))
+		exit(0)
+	}
+	if sub == "publish" {
+		dashboard_publish(a)
+	}
+	usage("dashboard subcommands: data [--state-dir D --feeds-dir F --title T --demo] | html | page [same flags] | publish --state-dir D --owner O")
+}

@@ -1,0 +1,365 @@
+// store.src — the rule review loop. pending/ (proposed) -> approved/ (decides verdicts) | rejected/.
+func opt(a, name) {
+	i := 2
+	for i < len(a) {
+		if a[i] == name && i+1 < len(a) {
+			return a[i+1]
+		}
+		i = i + 1
+	}
+	return ""
+}
+
+func has_flag(a, name) {
+	for _, x := range a {
+		if x == name {
+			return true
+		}
+	}
+	return false
+}
+
+func need_dir() {
+	if RULES_DIR == "" {
+		eprintln("guet: --rules-dir (or GUET_RULES_DIR) is required")
+		exit(2)
+	}
+	for _, s := range []string{"", "/pending", "/approved", "/rejected"} {
+		mkdir(RULES_DIR + s)
+	}
+}
+
+func load_file_rule(path) {
+	d := ""
+	if path == "-" {
+		d = read_stdin()
+	} else {
+		d = read_file(path)
+	}
+	if d == "" || !json_valid(d) {
+		eprintln("guet: not a readable JSON file: " + path)
+		exit(2)
+	}
+	return parse(d, Rule{})
+}
+
+// mech_rule: the mechanical (version-only) rule of an advisory that has package data. Returns the rule and "" or a reason it cannot be drafted.
+func mech_rule(x) {
+	eco := x.pkgs[0].eco
+	if eco == "" {
+		eco = "composer"
+	}
+	specs := []PkgSpec{}
+	fixes := []string{}
+	for _, q := range x.pkgs {
+		if q.eco != eco && q.eco != "" {
+			return Rule{}, x.cve + " spans several ecosystems; draft it by hand"
+		}
+		specs = append(specs, PkgSpec{name: q.name, affected: q.affected})
+		if q.fixed != "" {
+			fixes = append(fixes, q.name+" >= "+q.fixed)
+		}
+	}
+	cd := CondDef{kind: "package_version", name: "affected " + eco + " package installed (version match only; no reachability probe)", packages: specs}
+	r := Rule{cve: x.cve, title: x.title, product: eco, fix: join(fixes, "; "), mitigations: []string{"upgrade to the patched version (see fix)"}, source: "package advisory via guet rules draft", conditions: []CondDef{cd}}
+	return r, ""
+}
+
+func sev_rank(s) {
+	v := to_lower(s)
+	if v == "critical" {
+		return 4
+	}
+	if v == "high" {
+		return 3
+	}
+	if v == "moderate" || v == "medium" {
+		return 2
+	}
+	if v == "low" {
+		return 1
+	}
+	return 0
+}
+
+func rules_cmd(a) {
+	sub := ""
+	if len(a) > 2 {
+		sub = a[2]
+	}
+	if sub == "schema" {
+		println(rules_schema())
+		exit(0)
+	}
+	if sub == "list" || sub == "" {
+		type_row := []string{}
+		for _, id := range rule_ids() {
+			_, st := find_rule(id)
+			type_row = append(type_row, "{\"cve\":\""+id+"\",\"state\":\""+st+"\"}")
+		}
+		if RULES_DIR != "" && stat_kind(RULES_DIR+"/pending") == 2 {
+			for _, n := range sort(list_dir(RULES_DIR + "/pending")) {
+				if has_suffix(n, ".json") {
+					type_row = append(type_row, "{\"cve\":\""+substr(n, 0, len(n)-5)+"\",\"state\":\"pending\"}")
+				}
+			}
+		}
+		println("[" + join(type_row, ",") + "]")
+		exit(0)
+	}
+	if sub == "validate" || sub == "propose" {
+		f := opt(a, "--file")
+		if f == "" {
+			usage("--file is required")
+		}
+		r := load_file_rule(f)
+		errs := validate(r)
+		if len(errs) > 0 {
+			println(json(errs))
+			eprintln("guet: rule is invalid (" + str(len(errs)) + " problem(s))")
+			exit(2)
+		}
+		if sub == "validate" {
+			println("{\"valid\":true,\"cve\":\"" + r.cve + "\"}")
+			exit(0)
+		}
+		_, st := find_rule(r.cve)
+		if st == "builtin" || st == "approved" {
+			eprintln("guet: " + r.cve + " already has a " + st + " rule; propose refused")
+			exit(2)
+		}
+		need_dir()
+		r.proposed_by = opt(a, "--by")
+		if r.proposed_by == "" {
+			r.proposed_by = "unknown"
+		}
+		r.proposed_at = now()
+		write_file(RULES_DIR+"/pending/"+r.cve+".json", json(r))
+		println("{\"proposed\":\"" + r.cve + "\",\"state\":\"pending\",\"next\":\"a human must run: guet rules approve " + r.cve + " --by NAME\"}")
+		exit(0)
+	}
+	if sub == "draft" && len(a) > 3 {
+		fd := opt(a, "--feeds-dir")
+		if fd == "" {
+			fd = env("GUET_FEEDS_DIR")
+		}
+		s := load_snap(fd)
+		ai := adv_index(s, a[3])
+		if ai < 0 {
+			eprintln("guet: " + a[3] + " is not in the feeds snapshot (run feeds fetch / ingest)")
+			exit(1)
+		}
+		x := s.advisories[ai]
+		if len(x.pkgs) == 0 {
+			eprintln("guet: " + a[3] + " has no composer package data; draft it by hand from `guet rules pending` (see `guet rules schema`)")
+			exit(1)
+		}
+		r, why := mech_rule(x)
+		if why != "" {
+			eprintln("guet: " + why)
+			exit(2)
+		}
+		errs := validate(r)
+		if len(errs) > 0 {
+			println(json(errs))
+			exit(2)
+		}
+		if has_flag(a, "--propose") {
+			_, st := find_rule(r.cve)
+			if st == "builtin" || st == "approved" {
+				eprintln("guet: " + r.cve + " already has a " + st + " rule")
+				exit(2)
+			}
+			need_dir()
+			r.proposed_by = "guet-draft"
+			r.proposed_at = now()
+			write_file(RULES_DIR+"/pending/"+r.cve+".json", json(r))
+			println("{\"proposed\":\"" + r.cve + "\",\"state\":\"pending\",\"mechanical\":true,\"next\":\"a human must run: guet rules approve " + r.cve + " --by NAME\"}")
+			exit(0)
+		}
+		println(json(r))
+		exit(0)
+	}
+	if sub == "show" && len(a) > 3 {
+		for _, d := range []string{"approved", "pending", "rejected"} {
+			p := RULES_DIR + "/" + d + "/" + a[3] + ".json"
+			if RULES_DIR != "" && stat_kind(p) == 1 {
+				println(read_file(p))
+				exit(0)
+			}
+		}
+		r, st := find_rule(a[3])
+		if st == "builtin" {
+			println(json(r))
+			exit(0)
+		}
+		eprintln("guet: no rule for " + a[3])
+		exit(1)
+	}
+	if sub == "revoke-package" {
+		by := opt(a, "--by")
+		if env("GUET_NO_APPROVE") == "1" {
+			eprintln("guet: revoke is disabled in this environment (GUET_NO_APPROVE=1): a human must do it")
+			exit(3)
+		}
+		if by == "" {
+			usage("revoke-package needs --by NAME")
+		}
+		need_dir()
+		sd := state_of(a)
+		recs := load_approvals(sd)
+		tgt := ApprRec{ts: 0, by: "", action: "", min_severity: "", count: 0, ref: 0, cves: []string{}}
+		for _, ar := range recs {
+			if ar.action == "approve" && ar.count > 0 {
+				undone := false
+				for _, aq := range recs {
+					if aq.action == "revoke" && aq.ref == ar.ts {
+						undone = true
+					}
+				}
+				if !undone {
+					tgt = ar
+				}
+			}
+		}
+		if tgt.ts == 0 {
+			println("{\"revoked\":0,\"note\":\"no approval batch to undo\"}")
+			exit(0)
+		}
+		gone := []string{}
+		for _, id := range tgt.cves {
+			p := RULES_DIR + "/approved/" + id + ".json"
+			if stat_kind(p) == 1 && has_prefix(parse(read_file(p), Rule{}).source, "package advisory") {
+				remove(p)
+				gone = append(gone, id)
+			}
+		}
+		appr_log(sd, ApprRec{ts: now(), by: by, action: "revoke", min_severity: tgt.min_severity, count: len(gone), ref: tgt.ts, cves: gone})
+		println("{\"revoked\":" + str(len(gone)) + ",\"batch_by\":" + json_quote(tgt.by) + ",\"min_severity\":" + json_quote(tgt.min_severity) + ",\"by\":" + json_quote(by) + "}")
+		exit(0)
+	}
+	if sub == "summary" {
+		fd := opt(a, "--feeds-dir")
+		if fd == "" {
+			fd = env("GUET_FEEDS_DIR")
+		}
+		println("{\"severities\":" + json(sev_summary(load_snap(fd))) + "}")
+		exit(0)
+	}
+	if sub == "approve-package" {
+		by := opt(a, "--by")
+		if env("GUET_NO_APPROVE") == "1" {
+			eprintln("guet: approve is disabled in this environment (GUET_NO_APPROVE=1): a human must approve")
+			exit(3)
+		}
+		if by == "" {
+			usage("approve-package needs --by NAME (the reviewer) and --min-severity critical|high|moderate|low")
+		}
+		minsev := sev_rank(opt(a, "--min-severity"))
+		if minsev == 0 {
+			usage("approve-package needs --min-severity critical|high|moderate|low")
+		}
+		need_dir()
+		fd := opt(a, "--feeds-dir")
+		if fd == "" {
+			fd = env("GUET_FEEDS_DIR")
+		}
+		snap := load_snap(fd)
+		done := []string{}
+		below := 0
+		nosev := 0
+		skipped := []string{}
+		for _, x := range snap.advisories {
+			if len(x.pkgs) == 0 {
+				continue
+			}
+			_, st := find_rule(x.cve)
+			if st == "builtin" || st == "approved" {
+				continue
+			}
+			rk := sev_rank(x.severity)
+			if rk == 0 {
+				nosev = nosev + 1
+				continue
+			}
+			if rk < minsev {
+				below = below + 1
+				continue
+			}
+			r, why := mech_rule(x)
+			errs := []string{}
+			if why == "" {
+				errs = validate(r)
+			}
+			if why != "" || len(errs) > 0 {
+				skipped = append(skipped, x.cve)
+				continue
+			}
+			r.proposed_by = "guet-draft"
+			r.proposed_at = now()
+			r.approved_by = by
+			r.approved_at = now()
+			write_file(RULES_DIR+"/approved/"+r.cve+".json", json(r))
+			remove(RULES_DIR + "/pending/" + r.cve + ".json")
+			done = append(done, r.cve)
+		}
+		appr_log(state_of(a), ApprRec{ts: now(), by: by, action: "approve", min_severity: to_lower(opt(a, "--min-severity")), count: len(done), ref: 0, cves: done})
+		println("{\"approved\":" + str(len(done)) + ",\"by\":" + json_quote(by) + ",\"min_severity\":" + json_quote(opt(a, "--min-severity")) + ",\"below_threshold\":" + str(below) + ",\"no_severity\":" + str(nosev) + ",\"skipped\":" + json(skipped) + ",\"cves\":" + json(done) + "}")
+		exit(0)
+	}
+	if sub == "approve" && len(a) > 3 {
+		by := opt(a, "--by")
+		if env("GUET_NO_APPROVE") == "1" {
+			eprintln("guet: approve is disabled in this environment (GUET_NO_APPROVE=1): a human must approve")
+			exit(3)
+		}
+		if by == "" {
+			usage("approve needs --by NAME (the reviewer)")
+		}
+		need_dir()
+		p := RULES_DIR + "/pending/" + a[3] + ".json"
+		if stat_kind(p) != 1 {
+			eprintln("guet: no pending rule for " + a[3])
+			exit(1)
+		}
+		r := parse(read_file(p), Rule{})
+		errs := validate(r)
+		if len(errs) > 0 {
+			println(json(errs))
+			exit(2)
+		}
+		r.approved_by = by
+		r.approved_at = now()
+		write_file(RULES_DIR+"/approved/"+a[3]+".json", json(r))
+		remove(p)
+		println("{\"approved\":\"" + a[3] + "\",\"by\":\"" + by + "\"}")
+		exit(0)
+	}
+	if sub == "reject" && len(a) > 3 {
+		need_dir()
+		p := RULES_DIR + "/pending/" + a[3] + ".json"
+		if stat_kind(p) != 1 {
+			eprintln("guet: no pending rule for " + a[3])
+			exit(1)
+		}
+		r := parse(read_file(p), Rule{})
+		r.reject_note = opt(a, "--reason")
+		write_file(RULES_DIR+"/rejected/"+a[3]+".json", json(r))
+		remove(p)
+		println("{\"rejected\":\"" + a[3] + "\"}")
+		exit(0)
+	}
+	if sub == "pending" {
+		fd := opt(a, "--feeds-dir")
+		if fd == "" {
+			fd = env("GUET_FEEDS_DIR")
+		}
+		out := []Pend{}
+		for _, v := range pending_advs(load_snap(fd), has_flag(a, "--all")) {
+			out = append(out, v)
+		}
+		println(json(out))
+		exit(0)
+	}
+	usage("unknown rules subcommand " + sub)
+}

@@ -1,0 +1,502 @@
+// java.src — Maven (pom.xml, with parent / properties / dependencyManagement) and Gradle
+// (gradle.lockfile, build.gradle[.kts], libs.versions.toml) inventories. Coordinates are group:artifact.
+type RawDep struct {
+	g     string
+	a     string
+	v     string
+	scope string
+	typ   string
+	line  int
+}
+
+var F_javasrc = 0
+var F_javalock = 0
+var F_pom = 0
+var F_hasjava = false
+var J_seen = make(map[string]bool)
+var J_props = make(map[string]string)
+var J_mgmt = make(map[string]string)
+var J_ver = make(map[string]string)
+var J_gid = make(map[string]string)
+var J_par = make(map[string]string)
+var J_parv = make(map[string]string)
+var J_parga = make(map[string]string)
+var J_bom = make(map[string]bool)
+var J_dep = make(map[string]string)
+
+func java_reset() {
+	F_javasrc = 0
+	F_javalock = 0
+	F_pom = 0
+	F_hasjava = false
+	J_seen = make(map[string]bool)
+	J_props = make(map[string]string)
+	J_mgmt = make(map[string]string)
+	J_ver = make(map[string]string)
+	J_gid = make(map[string]string)
+	J_par = make(map[string]string)
+	J_parv = make(map[string]string)
+	J_parga = make(map[string]string)
+	J_bom = make(map[string]bool)
+	J_dep = make(map[string]string)
+}
+
+func nl(s) {
+	return len(split(s, "\n")) - 1
+}
+
+func strip_comments(d) {
+	parts := split(d, "<!--")
+	out := parts[0]
+	i := 1
+	for i < len(parts) {
+		seg := split(parts[i], "-->")
+		// keep newlines so line numbers stay true
+		out = out + strings_nl(seg[0])
+		if len(seg) > 1 {
+			out = out + seg[1]
+		}
+		i = i + 1
+	}
+	return out
+}
+
+func strings_nl(s) {
+	out := ""
+	n := nl(s)
+	k := 0
+	for k < n {
+		out = out + "\n"
+		k = k + 1
+	}
+	return out
+}
+
+func norm_path(p) {
+	parts := split(p, "/")
+	out := []string{}
+	for _, x := range parts {
+		if x == ".." && len(out) > 0 && out[len(out)-1] != ".." && out[len(out)-1] != "" {
+			out = out[0 : len(out)-1]
+		} else if x != "." {
+			out = append(out, x)
+		}
+	}
+	return join(out, "/")
+}
+
+func pom_stream(p, d) {
+	toks := split(d, "<")
+	stack := []string{}
+	text := []string{}
+	line := 1 + nl(toks[0])
+	dg := ""
+	da := ""
+	dv := ""
+	ds := ""
+	dt := ""
+	dline := 0
+	deps := []RawDep{}
+	pg := ""
+	pa := ""
+	pv := ""
+	prel := ""
+	i := 1
+	for i < len(toks) {
+		g := regex_groups(toks[i], "^([^>]*)>(.*)$")
+		if len(g) < 3 {
+			line = line + nl(toks[i])
+			i = i + 1
+			continue
+		}
+		tag := g[1]
+		after := g[2]
+		here := line
+		if has_prefix(tag, "/") {
+			name := substr(tag, 1, len(tag))
+			top := len(stack) - 1
+			v := ""
+			if top >= 0 {
+				v = text[top]
+				stack = stack[0:top]
+				text = text[0:top]
+			}
+			path := join(stack, "/")
+			if name == "dependency" {
+				if path == "project/dependencies" || path == "project/profiles/profile/dependencies" {
+					deps = append(deps, RawDep{g: dg, a: da, v: dv, scope: ds, typ: dt, line: dline})
+				} else if path == "project/dependencyManagement/dependencies" {
+					if ds == "import" {
+						J_bom[p] = true
+					} else {
+						J_mgmt[p+"|"+to_lower(dg+":"+da)] = dv
+					}
+				}
+			} else if has_suffix(path, "/dependency") {
+				if name == "groupId" {
+					dg = v
+				} else if name == "artifactId" {
+					da = v
+					dline = here
+				} else if name == "version" {
+					dv = v
+				} else if name == "scope" {
+					ds = v
+				} else if name == "type" {
+					dt = v
+				}
+			} else if path == "project/properties" {
+				J_props[p+"|"+name] = v
+			} else if path == "project" {
+				if name == "version" {
+					J_ver[p] = v
+				} else if name == "groupId" {
+					J_gid[p] = v
+				}
+			} else if path == "project/parent" {
+				if name == "groupId" {
+					pg = v
+				} else if name == "artifactId" {
+					pa = v
+				} else if name == "version" {
+					pv = v
+				} else if name == "relativePath" {
+					prel = v
+				}
+			}
+		} else if has_prefix(tag, "?") || has_prefix(tag, "!") || has_suffix(tag, "/") {
+			// declaration, CDATA or self-closing: nothing to track
+		} else {
+			name := regex_find(tag, "^[^[:space:]/]+")
+			stack = append(stack, name)
+			text = append(text, trim(after))
+			if name == "dependency" {
+				dg = ""
+				da = ""
+				dv = ""
+				ds = ""
+				dt = ""
+				dline = here
+			}
+		}
+		line = line + nl(tag) + nl(after)
+		i = i + 1
+	}
+	J_dep[p] = json(deps)
+	if pa != "" {
+		J_parv[p] = pv
+		J_parga[p] = pg + ":" + pa
+		rp := prel
+		if rp == "" {
+			rp = "../pom.xml"
+		} else if !has_suffix(rp, ".xml") {
+			rp = rp + "/pom.xml"
+		}
+		return norm_path(dir_of(p) + "/" + rp)
+	}
+	return ""
+}
+
+func pom_parse(p, depth) {
+	if J_seen[p] {
+		return
+	}
+	J_seen[p] = true
+	d := read_file(p)
+	if d == "" {
+		return
+	}
+	par := pom_stream(p, strip_comments(d))
+	if par != "" && depth < 6 {
+		k, _, _ := stat(par)
+		if k == 1 {
+			J_par[p] = par
+			pom_parse(par, depth+1)
+		}
+	}
+}
+
+func pom_ver(p, depth) {
+	if has(J_ver, p) && J_ver[p] != "" {
+		return J_ver[p]
+	}
+	if has(J_par, p) && depth < 8 {
+		return pom_ver(J_par[p], depth+1)
+	}
+	return J_parv[p]
+}
+
+func pom_gid(p, depth) {
+	if has(J_gid, p) && J_gid[p] != "" {
+		return J_gid[p]
+	}
+	if has(J_par, p) && depth < 8 {
+		return pom_gid(J_par[p], depth+1)
+	}
+	return ""
+}
+
+func pom_prop(p, name, depth) {
+	if depth > 8 {
+		return ""
+	}
+	k := p + "|" + name
+	if has(J_props, k) {
+		return J_props[k]
+	}
+	if name == "project.version" || name == "pom.version" || name == "version" {
+		return pom_ver(p, 0)
+	}
+	if name == "project.groupId" || name == "pom.groupId" || name == "groupId" {
+		return pom_gid(p, 0)
+	}
+	if name == "project.parent.version" {
+		return J_parv[p]
+	}
+	if has(J_par, p) {
+		return pom_prop(J_par[p], name, depth+1)
+	}
+	return ""
+}
+
+func subst(p, s) {
+	out := s
+	n := 0
+	for contains(out, "${") && n < 6 {
+		n = n + 1
+		g := regex_groups(out, "\\$\\{([^}]+)\\}")
+		if len(g) < 2 {
+			break
+		}
+		v := pom_prop(p, g[1], 0)
+		if v == "" {
+			return ""
+		}
+		out = replace(out, "${"+g[1]+"}", v)
+	}
+	return out
+}
+
+func pom_managed(p, ga, depth) {
+	k := p + "|" + ga
+	if has(J_mgmt, k) && J_mgmt[k] != "" {
+		return subst(p, J_mgmt[k])
+	}
+	if has(J_par, p) && depth < 8 {
+		return pom_managed(J_par[p], ga, depth+1)
+	}
+	return ""
+}
+
+func any_bom(p, depth) {
+	if J_bom[p] {
+		return true
+	}
+	if has(J_par, p) && depth < 8 {
+		return any_bom(J_par[p], depth+1)
+	}
+	return false
+}
+
+func mvn_pom(root, p) {
+	F_javasrc = F_javasrc + 1
+	F_pom = F_pom + 1
+	pom_parse(p, 0)
+	raw := J_dep[p]
+	if raw == "" {
+		return
+	}
+	for _, dp := range parse(raw, []RawDep{}) {
+		g := subst(p, dp.g)
+		a := subst(p, dp.a)
+		if g == "" || a == "" {
+			continue
+		}
+		note := ""
+		v := subst(p, dp.v)
+		if v == "" && dp.v != "" {
+			note = "version property could not be resolved"
+		}
+		if v == "" && dp.v == "" {
+			v = pom_managed(p, to_lower(g+":"+a), 0)
+			if v == "" {
+				if J_parga[p] != "" && !has(J_par, p) {
+					note = "version managed by parent " + J_parga[p] + " (not in the repo)"
+				} else if any_bom(p, 0) {
+					note = "version may come from an imported BOM (not resolved)"
+				} else {
+					note = "no version declared"
+				}
+			}
+		}
+		if !mvn_ok(v) {
+			if v != "" {
+				note = "version range or keyword (" + v + ")"
+			}
+			v = ""
+		}
+		dev := dp.scope == "test" || dp.scope == "provided" || dp.scope == "system"
+		if dev {
+			note = trim(note + " scope=" + dp.scope)
+		}
+		F_inst = append(F_inst, Inst{eco: "maven", name: to_lower(g + ":" + a), version: v, file: rel(root, p), line: dp.line, dev: dev, note: note})
+	}
+}
+
+func gradle_vars(p) {
+	m := make(map[string]string)
+	dir := dir_of(p)
+	n := 0
+	for n < 4 && dir != "" {
+		gp := read_file(dir + "/gradle.properties")
+		for _, l := range split(gp, "\n") {
+			g := regex_groups(trim(l), "^([A-Za-z0-9_.-]+)[[:space:]]*=[[:space:]]*(.*)$")
+			if len(g) >= 3 && !has(m, g[1]) {
+				m[g[1]] = trim(g[2])
+			}
+		}
+		dir = dir_of(dir)
+		n = n + 1
+	}
+	return m
+}
+
+func gradle_dev(cfg) {
+	c := to_lower(cfg)
+	return contains(c, "test") || c == "compileonly" || c == "annotationprocessor" || c == "kapt" || c == "classpath" || c == "developmentonly"
+}
+
+func gradle_build(root, p, d) {
+	F_javasrc = F_javasrc + 1
+	if stat_kind(dir_of(p)+"/gradle.lockfile") == 1 {
+		return
+	}
+	vars := gradle_vars(p)
+	lines := split(d, "\n")
+	for _, l := range lines {
+		g := regex_groups(l, "^[[:space:]]*(def|val|ext\\.)?[[:space:]]*([A-Za-z0-9_.]+)[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"']")
+		if len(g) >= 4 && !contains(g[3], ":") {
+			vars[g[2]] = g[3]
+		}
+	}
+	for i, l := range lines {
+		t := trim(split(l, "//")[0])
+		g := regex_groups(t, "^([A-Za-z][A-Za-z0-9]*)[[:space:]]*\\(?[[:space:]]*(platform\\(|enforcedPlatform\\()?[[:space:]]*[\"']([^\"':]+):([^\"':]+)(:([^\"'@]+))?")
+		if len(g) < 5 || g[1] == "id" || g[1] == "plugin" || g[1] == "classpathNotation" {
+			mg := regex_groups(t, "^([A-Za-z][A-Za-z0-9]*)[[:space:]]*\\(?[[:space:]]*group[[:space:]]*[:=][[:space:]]*[\"']([^\"']+)[\"'][[:space:]]*,[[:space:]]*name[[:space:]]*[:=][[:space:]]*[\"']([^\"']+)[\"']([[:space:]]*,[[:space:]]*version[[:space:]]*[:=][[:space:]]*[\"']([^\"']+)[\"'])?")
+			if len(mg) >= 4 {
+				mv := ""
+				if len(mg) >= 6 {
+					mv = mg[5]
+				}
+				F_inst = append(F_inst, Inst{eco: "maven", name: to_lower(mg[2] + ":" + mg[3]), version: mv, file: rel(root, p), line: i + 1, dev: gradle_dev(mg[1]), note: ""})
+			}
+			continue
+		}
+		ver := ""
+		if len(g) >= 7 {
+			ver = g[6]
+		}
+		note := ""
+		if contains(ver, "$") {
+			name := regex_replace(replace(replace(ver, "${", ""), "}", ""), "^\\$", "")
+			if has(vars, name) {
+				ver = vars[name]
+			} else {
+				ver = ""
+				note = "version variable not resolved"
+			}
+		}
+		if ver == "" && note == "" {
+			note = "no version (managed by a platform/BOM or plugin)"
+		}
+		F_inst = append(F_inst, Inst{eco: "maven", name: to_lower(g[3] + ":" + g[4]), version: ver, file: rel(root, p), line: i + 1, dev: gradle_dev(g[1]), note: note})
+	}
+}
+
+func gradle_lock(root, p, d) {
+	F_javasrc = F_javasrc + 1
+	F_javalock = F_javalock + 1
+	for i, l := range split(d, "\n") {
+		t := trim(l)
+		if t == "" || has_prefix(t, "#") || has_prefix(t, "empty=") {
+			continue
+		}
+		g := regex_groups(t, "^([^:]+):([^:]+):([^=]+)=(.*)$")
+		if len(g) < 5 {
+			continue
+		}
+		alltest := true
+		for _, c := range split(g[4], ",") {
+			if !contains(to_lower(c), "test") {
+				alltest = false
+			}
+		}
+		F_inst = append(F_inst, Inst{eco: "maven", name: to_lower(g[1] + ":" + g[2]), version: g[3], file: rel(root, p), line: i + 1, dev: alltest, note: ""})
+	}
+}
+
+func gradle_catalog(root, p, d) {
+	F_javasrc = F_javasrc + 1
+	if stat_kind(dir_of(dir_of(p))+"/gradle.lockfile") == 1 || stat_kind(dir_of(p)+"/gradle.lockfile") == 1 {
+		return
+	}
+	sec := ""
+	vers := make(map[string]string)
+	lines := split(d, "\n")
+	for _, l := range lines {
+		t := trim(split(l, "#")[0])
+		if has_prefix(t, "[") {
+			sec = t
+			continue
+		}
+		if sec == "[versions]" {
+			g := regex_groups(t, "^([A-Za-z0-9_.-]+)[[:space:]]*=[[:space:]]*\"([^\"]+)\"")
+			if len(g) >= 3 {
+				vers[g[1]] = g[2]
+			}
+		}
+	}
+	sec = ""
+	for i, l := range lines {
+		t := trim(split(l, "#")[0])
+		if has_prefix(t, "[") {
+			sec = t
+			continue
+		}
+		if sec != "[libraries]" || t == "" {
+			continue
+		}
+		mod := ""
+		ver := ""
+		g := regex_groups(t, "module[[:space:]]*=[[:space:]]*\"([^\":]+:[^\":]+)\"")
+		if len(g) >= 2 {
+			mod = g[1]
+		}
+		if mod == "" {
+			g = regex_groups(t, "group[[:space:]]*=[[:space:]]*\"([^\"]+)\"[[:space:]]*,[[:space:]]*name[[:space:]]*=[[:space:]]*\"([^\"]+)\"")
+			if len(g) >= 3 {
+				mod = g[1] + ":" + g[2]
+			}
+		}
+		if mod == "" {
+			g = regex_groups(t, "^[A-Za-z0-9_.-]+[[:space:]]*=[[:space:]]*\"([^\":]+):([^\":]+):([^\"]+)\"")
+			if len(g) >= 4 {
+				mod = g[1] + ":" + g[2]
+				ver = g[3]
+			}
+		}
+		if mod == "" {
+			continue
+		}
+		g = regex_groups(t, "version\\.ref[[:space:]]*=[[:space:]]*\"([^\"]+)\"")
+		if len(g) >= 2 {
+			ver = vers[g[1]]
+		}
+		g = regex_groups(t, "version[[:space:]]*=[[:space:]]*\"([^\"]+)\"")
+		if len(g) >= 2 {
+			ver = g[1]
+		}
+		F_inst = append(F_inst, Inst{eco: "maven", name: to_lower(mod), version: ver, file: rel(root, p), line: i + 1, dev: false, note: "version catalog entry (may be unused)"})
+	}
+}

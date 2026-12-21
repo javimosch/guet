@@ -1,0 +1,270 @@
+// links.src: tickets that mention a finding's CVE. For every CVE of an open finding guet asks GitLab (issues and merge requests of a
+// group, one search each) and EasyRedmine (full-text search, then the status of each hit), and keeps what it finds in <state>/links.json.
+// A ticket is "potential": it matches by the CVE id in its text, nobody confirmed it is about this repository, so a link from the same
+// GitLab project is marked and listed first. Tokens come from the host's environment (or *_FILE), never from argv or output.
+type GlRefs struct {
+	full string
+}
+
+type GlItem struct {
+	iid         int
+	title       string
+	description string
+	state       string
+	web_url     string
+	updated_at  string
+	references  GlRefs
+}
+
+type RmHit struct {
+	id          int
+	title       string
+	description string
+}
+
+type RmHits struct {
+	results []RmHit
+}
+
+type RmNamed struct {
+	name string
+}
+
+type RmIssue struct {
+	id      int
+	subject string
+	status  RmNamed
+	project RmNamed
+}
+
+type RmDoc struct {
+	issue RmIssue
+}
+
+type Link struct {
+	cve     string
+	kind    string
+	ref     string
+	title   string
+	state   string
+	url     string
+	project string
+	at      string
+}
+
+type LinksDoc struct {
+	updated int
+	sources []string
+	items   []Link
+}
+
+func links_cfg_gitlab_url() {
+	u := env("GUET_GITLAB_URL")
+	if u == "" {
+		u = env("GITLAB_HOST")
+	}
+	return trim_slash(u)
+}
+
+func links_cfg_redmine_url() {
+	u := env("GUET_REDMINE_URL")
+	if u == "" {
+		u = env("EASYREDMINE_BASE_URL")
+	}
+	return trim_slash(u)
+}
+
+func trim_slash(u) {
+	for len(u) > 0 && u[len(u)-1:] == "/" {
+		u = u[0 : len(u)-1]
+	}
+	return u
+}
+
+func load_links(sd) {
+	if sd == "" {
+		return LinksDoc{updated: 0, sources: []string{}, items: []Link{}}
+	}
+	d := read_file(sd + "/links.json")
+	if d == "" || !json_valid(d) {
+		return LinksDoc{updated: 0, sources: []string{}, items: []Link{}}
+	}
+	return parse(d, LinksDoc{})
+}
+
+func gl_state(s) {
+	if s == "opened" {
+		return "open"
+	}
+	return s
+}
+
+// gl_project: "group/subgroup/project!1955" or "...#12" -> the project path.
+func gl_project(full) {
+	i := index(full, "!")
+	if i < 0 {
+		i = index(full, "#")
+	}
+	if i < 0 {
+		return full
+	}
+	return full[0:i]
+}
+
+func links_gitlab(base, group, tok, cve, kind) {
+	items := []Link{}
+	ep := "issues"
+	mark := "#"
+	if kind == "mr" {
+		ep = "merge_requests"
+		mark = "!"
+	}
+	url := base + "/api/v4/groups/" + replace(group, "/", "%2F") + "/" + ep + "?search=" + cve + "&scope=all&state=all&order_by=updated_at&per_page=20"
+	st, body, err := http_request("GET", url, []string{"PRIVATE-TOKEN: " + tok}, "")
+	if st != 200 {
+		return items, "gitlab " + ep + " " + cve + ": " + cut_text(err+" HTTP "+str(st), 80)
+	}
+	if !json_valid(body) {
+		return items, "gitlab " + ep + ": not JSON"
+	}
+	for _, x := range parse(body, []GlItem{}) {
+		if len(items) >= 5 {
+			break
+		}
+		// the API search is fuzzy: keep only tickets that really contain this CVE id
+		if !contains(to_upper(x.title+" "+x.description), cve) || !has_prefix(x.web_url, base+"/") {
+			continue
+		}
+		at := x.updated_at
+		if len(at) >= 10 {
+			at = at[0:10]
+		}
+		items = append(items, Link{cve: cve, kind: kind, ref: mark + str(x.iid), title: cut_text(x.title, 140), state: gl_state(x.state), url: x.web_url, project: gl_project(x.references.full), at: at})
+	}
+	return items, ""
+}
+
+func links_redmine(base, key, cve) {
+	items := []Link{}
+	hdr := []string{"X-Redmine-API-Key: " + key}
+	st, body, err := http_request("GET", base+"/search.json?q="+cve+"&issues=1&limit=10", hdr, "")
+	if st != 200 || !json_valid(body) {
+		return items, "redmine search " + cve + ": " + cut_text(err+" HTTP "+str(st), 80)
+	}
+	warn := ""
+	for _, h := range parse(body, RmHits{}).results {
+		if len(items) >= 3 {
+			break
+		}
+		if !contains(to_upper(h.title+" "+h.description), cve) {
+			continue
+		}
+		state := ""
+		proj := ""
+		title := h.title
+		s2, b2, _ := http_request("GET", base+"/issues/"+str(h.id)+".json", hdr, "")
+		if s2 == 200 && json_valid(b2) {
+			d := parse(b2, RmDoc{}).issue
+			state = to_lower(d.status.name)
+			proj = d.project.name
+			title = d.subject
+		} else {
+			warn = "redmine issue " + str(h.id) + ": status not readable"
+		}
+		items = append(items, Link{cve: cve, kind: "redmine", ref: "#" + str(h.id), title: cut_text(title, 140), state: state, url: base + "/issues/" + str(h.id), project: proj, at: ""})
+	}
+	return items, warn
+}
+
+func links_cmd(a) {
+	sd := opt(a, "--state-dir")
+	if sd == "" {
+		sd = env("GUET_STATE_DIR")
+	}
+	if len(a) < 3 || a[2] != "refresh" || sd == "" {
+		usage("guet links refresh --state-dir D [--cve CVE-..,CVE-..]")
+	}
+	glb := links_cfg_gitlab_url()
+	glg := env("GUET_GITLAB_GROUP")
+	gtok := secret("GITLAB_TOKEN")
+	rmb := links_cfg_redmine_url()
+	rkey := secret("EASYREDMINE_API_KEY")
+	use_gl := glb != "" && glg != "" && gtok != "" && regex_match(glg, "^[A-Za-z0-9._/-]{1,120}$")
+	use_rm := rmb != "" && rkey != ""
+	warnings := []string{}
+	sources := []string{}
+	if use_gl {
+		sources = append(sources, "gitlab "+glg)
+	} else {
+		warnings = append(warnings, "gitlab links off: set GUET_GITLAB_URL (or GITLAB_HOST), GUET_GITLAB_GROUP and GITLAB_TOKEN")
+	}
+	if use_rm {
+		sources = append(sources, "redmine")
+	} else {
+		warnings = append(warnings, "redmine links off: set GUET_REDMINE_URL (or EASYREDMINE_BASE_URL) and EASYREDMINE_API_KEY")
+	}
+	cves := []string{}
+	if opt(a, "--cve") != "" {
+		for _, c := range split(opt(a, "--cve"), ",") {
+			if regex_match(trim(c), "^CVE-[0-9]{4}-[0-9]{4,}$") {
+				cves = append(cves, trim(c))
+			}
+		}
+	} else {
+		seen := make(map[string]bool)
+		for _, e := range load_ledger(sd+"/ledger.json").entries {
+			if e.fixed_at == 0 && !has(seen, e.cve) && regex_match(e.cve, "^CVE-[0-9]{4}-[0-9]{4,}$") {
+				seen[e.cve] = true
+				cves = append(cves, e.cve)
+			}
+		}
+	}
+	items := []Link{}
+	gl_n := 0
+	gl_err := ""
+	rm_n := 0
+	rm_err := ""
+	if use_gl || use_rm {
+		for i, c := range cves {
+			if i >= 60 {
+				warnings = append(warnings, "links: more than 60 CVEs, the rest were skipped")
+				break
+			}
+			if use_gl {
+				for _, k := range []string{"issue", "mr"} {
+					it, w := links_gitlab(glb, glg, gtok, c, k)
+					for _, l := range it {
+						items = append(items, l)
+					}
+					if w != "" {
+						gl_n = gl_n + 1
+						if gl_err == "" {
+							gl_err = w
+						}
+					}
+				}
+			}
+			if use_rm {
+				it2, w2 := links_redmine(rmb, rkey, c)
+				for _, l := range it2 {
+					items = append(items, l)
+				}
+				if w2 != "" {
+					rm_n = rm_n + 1
+					if rm_err == "" {
+						rm_err = w2
+					}
+				}
+			}
+		}
+		if gl_n > 0 {
+			warnings = append(warnings, gl_err+" ("+str(gl_n)+" failed)")
+		}
+		if rm_n > 0 {
+			warnings = append(warnings, rm_err+" ("+str(rm_n)+" failed)")
+		}
+		write_file(sd+"/links.json", json(LinksDoc{updated: now(), sources: sources, items: items}))
+	}
+	println("{\"success\":true,\"cves\":" + str(len(cves)) + ",\"links\":" + str(len(items)) + ",\"sources\":" + json(sources) + ",\"warnings\":" + json(warnings) + "}")
+	exit(0)
+}

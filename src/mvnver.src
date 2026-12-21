@@ -1,0 +1,140 @@
+// mvnver.src — Maven version ordering (simplified ComparableVersion): tokens split on . - and digit/letter
+// boundaries; alpha < beta < milestone < rc < snapshot < (ga|final|release|"") < sp < unknown qualifiers;
+// a number beats any qualifier; trailing zeros and release qualifiers are ignored (1.0.0 = 1.0 = 1.0-ga).
+func mtoks(v) {
+	s := to_lower(trim(v))
+	out := []string{}
+	guard := 0
+	for s != "" && guard < 64 {
+		guard = guard + 1
+		sep := regex_find(s, "^[.+_-]+")
+		if sep != "" {
+			s = substr(s, len(sep), len(s))
+			continue
+		}
+		t := regex_find(s, "^[0-9]+")
+		if t == "" {
+			t = regex_find(s, "^[a-z]+")
+		}
+		if t == "" {
+			return out
+		}
+		out = append(out, t)
+		s = substr(s, len(t), len(s))
+	}
+	return out
+}
+
+func is_digits(t) {
+	return regex_match(t, "^[0-9]+$")
+}
+
+func qrank(t) {
+	if t == "alpha" || t == "a" {
+		return 0
+	}
+	if t == "beta" || t == "b" {
+		return 1
+	}
+	if t == "milestone" || t == "m" {
+		return 2
+	}
+	if t == "rc" || t == "cr" {
+		return 3
+	}
+	if t == "snapshot" {
+		return 4
+	}
+	if t == "" || t == "ga" || t == "final" || t == "release" {
+		return 5
+	}
+	if t == "sp" {
+		return 6
+	}
+	return 7
+}
+
+func mstrip(ts) {
+	out := ts
+	for len(out) > 1 {
+		last := out[len(out)-1]
+		if last == "0" || (!is_digits(last) && qrank(last) == 5) {
+			out = out[0 : len(out)-1]
+		} else {
+			break
+		}
+	}
+	return out
+}
+
+func mcmp(a, b) {
+	x := mstrip(mtoks(a))
+	y := mstrip(mtoks(b))
+	if len(x) == 0 || len(y) == 0 {
+		return 0, false
+	}
+	n := len(x)
+	if len(y) > n {
+		n = len(y)
+	}
+	i := 0
+	for i < n {
+		xs := ""
+		ys := ""
+		xm := true
+		ym := true
+		if i < len(x) {
+			xs = x[i]
+			xm = false
+		}
+		if i < len(y) {
+			ys = y[i]
+			ym = false
+		}
+		if xm && is_digits(ys) {
+			xs = "0"
+		}
+		if ym && is_digits(xs) {
+			ys = "0"
+		}
+		xd := is_digits(xs)
+		yd := is_digits(ys)
+		if xd && yd {
+			if parse_int(xs) != parse_int(ys) {
+				if parse_int(xs) < parse_int(ys) {
+					return -1, true
+				}
+				return 1, true
+			}
+		} else if xd {
+			return 1, true
+		} else if yd {
+			return -1, true
+		} else {
+			rx := qrank(xs)
+			ry := qrank(ys)
+			if rx != ry {
+				if rx < ry {
+					return -1, true
+				}
+				return 1, true
+			}
+			if rx == 7 && xs != ys {
+				if xs < ys {
+					return -1, true
+				}
+				return 1, true
+			}
+		}
+		i = i + 1
+	}
+	return 0, true
+}
+
+func mvn_ok(v) {
+	t := trim(v)
+	if t == "" || contains(t, "${") || has_prefix(t, "[") || has_prefix(t, "(") || contains(t, ",") || t == "LATEST" || t == "RELEASE" {
+		return false
+	}
+	return len(mtoks(t)) > 0
+}

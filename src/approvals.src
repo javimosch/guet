@@ -1,0 +1,104 @@
+// approvals.src: who approved or revoked package rules, when and how many. Written by `rules approve-package` / `rules revoke-package`
+// (human commands, refused under GUET_NO_APPROVE=1), shown by the dashboard and `guet approvals list`.
+type ApprRec struct {
+	ts           int
+	by           string
+	action       string
+	min_severity string
+	count        int
+	ref          int
+	cves         []string
+}
+
+type SevRow struct {
+	severity string
+	pending  int
+	approved int
+}
+
+func state_of(a) {
+	sd := opt(a, "--state-dir")
+	if sd == "" {
+		sd = env("GUET_STATE_DIR")
+	}
+	return sd
+}
+
+func load_approvals(sd) {
+	out := []ApprRec{}
+	if sd == "" {
+		return out
+	}
+	for _, l := range split(read_file(sd+"/approvals.ndjson"), "\n") {
+		if len(l) > 2 && json_valid(l) {
+			out = append(out, parse(l, ApprRec{}))
+		}
+	}
+	return out
+}
+
+func appr_log(sd, rec) {
+	if sd == "" {
+		return 0
+	}
+	recs := load_approvals(sd)
+	if len(recs) >= 300 {
+		recs = recs[len(recs)-299:]
+	}
+	recs = append(recs, rec)
+	lines := []string{}
+	for _, r := range recs {
+		lines = append(lines, json(r))
+	}
+	write_file(sd+"/approvals.ndjson", join(lines, "\n")+"\n")
+	return 1
+}
+
+// sev_summary: for every severity, the package advisories without a rule (pending) and with an approved or built-in one (approved).
+func sev_summary(snap) {
+	names := []string{"critical", "high", "medium", "low"}
+	pend := make(map[string]int)
+	appr := make(map[string]int)
+	for _, x := range snap.advisories {
+		if len(x.pkgs) == 0 {
+			continue
+		}
+		sv := to_lower(x.severity)
+		if sv == "moderate" {
+			sv = "medium"
+		}
+		if sev_rank(sv) == 0 {
+			continue
+		}
+		_, st := find_rule(x.cve)
+		if st == "approved" || st == "builtin" {
+			appr[sv] = appr[sv] + 1
+		} else {
+			pend[sv] = pend[sv] + 1
+		}
+	}
+	out := []SevRow{}
+	for _, n := range names {
+		out = append(out, SevRow{severity: n, pending: pend[n], approved: appr[n]})
+	}
+	return out
+}
+
+func approvals_cmd(a) {
+	sd := state_of(a)
+	if len(a) < 3 || a[2] != "list" || sd == "" {
+		usage("guet approvals list --state-dir D [--limit N]")
+	}
+	limit := int_opt(a, "--limit", "GUET_APPROVALS_LIMIT", 50)
+	recs := load_approvals(sd)
+	out := []string{}
+	i := len(recs) - 1
+	for i >= 0 && len(out) < limit {
+		r := recs[i]
+		r.cves = []string{}
+		out = append(out, json(r))
+		i = i - 1
+	}
+	println("[" + join(out, ",") + "]")
+	exit(0)
+}

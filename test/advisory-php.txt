@@ -1,0 +1,11 @@
+Vous savez me dire si on est concerné?
+
+PHP failles critiques à patcher
+
+1. CVE-2026-151070 MySQLnd (injection SQL) — charset gb18030 + échappement manuel
+2. CVE-2026-128988 — Standard (injection de commande) — escapeshellarg()/escapeshellcmd(), codepage multi-octets (Windows)
+3. CVE-2026-151113 Apache (use-after-free) — mod_php + redirections internes
+4. CVE-2026-150630 Apache (corruption mémoire) — mod_php, script inclus interrompu
+5. CVE-2026-150691 OPcache/JIT (corruption mémoire) — opcache.enable=1 + JIT actif
+
+Source : php.net/ChangeLog-8.php (8.3.38)

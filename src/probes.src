@@ -1,0 +1,743 @@
+// probes.src — deterministic fact gathering over one repo. No verdict logic here.
+type Inst struct {
+	note    string
+	eco     string
+	name    string
+	version string
+	file    string
+	line    int
+	dev     bool
+}
+
+type LockPkg struct {
+	name    string
+	version string
+}
+
+type LockDoc struct {
+	packages []LockPkg
+}
+
+type Ev struct {
+	file string
+	line int
+	text string
+}
+
+var F_phpver = ""
+var F_phpev = []Ev{}
+var F_phpbranch = ""
+var F_phpbev = []Ev{}
+var F_sapi = ""
+var F_sapiev = []Ev{}
+var F_os = ""
+var F_osev = []Ev{}
+var F_charset = ""
+var F_charsetev = []Ev{}
+var F_ini = make(map[string]string)
+var F_inie = make(map[string]Ev)
+var F_paths = []string{}
+var F_root = ""
+var F_files = 0
+var F_hasphp = false
+var F_inst = []Inst{}
+var F_locks = 0
+var F_cjson = false
+var F_npmlocks = 0
+var F_gomods = 0
+var F_gopartial = false
+var F_hasgo = false
+var F_pyfiles = 0
+var F_pyreqs = 0
+var F_poetry = 0
+var F_pypartial = false
+var F_pymf = false
+var F_pyseen = make(map[string]bool)
+var F_pkgjson = false
+
+func reset() {
+	F_phpver = ""
+	F_phpev = []Ev{}
+	F_phpbranch = ""
+	F_phpbev = []Ev{}
+	F_sapi = ""
+	F_sapiev = []Ev{}
+	F_os = ""
+	F_osev = []Ev{}
+	F_charset = ""
+	F_charsetev = []Ev{}
+	F_ini = make(map[string]string)
+	F_inie = make(map[string]Ev)
+	F_paths = []string{}
+	F_root = ""
+	F_files = 0
+	F_hasphp = false
+	F_inst = []Inst{}
+	F_locks = 0
+	F_cjson = false
+	F_npmlocks = 0
+	F_gomods = 0
+	F_gopartial = false
+	F_hasgo = false
+	F_pyfiles = 0
+	F_pyreqs = 0
+	F_poetry = 0
+	F_pypartial = false
+	F_pymf = false
+	F_pyseen = make(map[string]bool)
+	F_pkgjson = false
+}
+
+func walk(dir) {
+	res := []string{}
+	for _, n := range sort(list_dir(dir)) {
+		p := dir + "/" + n
+		k, _, _ := stat(p)
+		if k == 2 {
+			if n != ".git" && n != "vendor" && n != "node_modules" && n != ".venv" && n != "venv" && n != "site-packages" && n != "__pycache__" && n != ".tox" && n != "target" && n != ".gradle" {
+				for _, q := range walk(p) {
+					res = append(res, q)
+				}
+			}
+		} else if k == 1 {
+			res = append(res, p)
+		}
+	}
+	return res
+}
+
+func base(p) {
+	parts := split(p, "/")
+	return parts[len(parts)-1]
+}
+
+func rel(root, p) {
+	if has_prefix(p, root + "/") {
+		return substr(p, len(root)+1, len(p))
+	}
+	return p
+}
+
+func is_comment(l) {
+	t := trim(l)
+	return has_prefix(t, "//") || has_prefix(t, "*") || has_prefix(t, "#") || has_prefix(t, "/*")
+}
+
+func ev(root, p, i, l) {
+	return Ev{file: rel(root, p), line: i + 1, text: trim(l)}
+}
+
+func ext_in(name, exts) {
+	for _, e := range exts {
+		if has_suffix(name, "." + e) {
+			return true
+		}
+	}
+	return false
+}
+
+func set_sapi(v, e) {
+	if F_sapi == "" {
+		F_sapi = v
+		F_sapiev = append(F_sapiev, e)
+	}
+}
+
+func set_os(v, e) {
+	if F_os == "" {
+		F_os = v
+		F_osev = append(F_osev, e)
+	}
+}
+
+func dockerfile(root, p, lines) {
+	for i, l := range lines {
+		lw := to_lower(l)
+		if contains(lw, "php") && !has_prefix(trim(lw), "#") {
+			// php installed from a package manager (apt/apk): the BRANCH is known (5.6, 8.1), the patch level is not
+			bg := regex_groups(lw, "(^|[^a-z0-9.])(php|libapache2-mod-php)([0-9]\\.[0-9])($|[^0-9.])")
+			if len(bg) >= 5 && F_phpbranch == "" {
+				F_phpbranch = bg[3]
+				F_phpbev = append(F_phpbev, ev(root, p, i, l))
+				F_hasphp = true
+			}
+			if contains(lw, "libapache2-mod-php") {
+				set_sapi("modphp", ev(root, p, i, l))
+			} else if regex_match(lw, "php[0-9.]*-fpm") {
+				set_sapi("fpm", ev(root, p, i, l))
+			}
+		}
+		g := regex_groups(to_lower(l), "^from[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?([^[:space:]]+)")
+		if len(g) < 3 {
+			continue
+		}
+		img := g[2]
+		e := ev(root, p, i, l)
+		if has_prefix(img, "php:") {
+			m := regex_groups(img, "^php:([0-9]+\\.[0-9]+\\.[0-9]+)(-[a-z0-9._-]+)?$")
+			if len(m) >= 2 && F_phpver == "" {
+				F_phpver = m[1]
+				F_phpev = append(F_phpev, e)
+				suffix := ""
+				if len(m) >= 3 {
+					suffix = m[2]
+				}
+				if contains(suffix, "apache") {
+					set_sapi("modphp", e)
+				} else if contains(suffix, "fpm") {
+					set_sapi("fpm", e)
+				} else {
+					set_sapi("cli", e)
+				}
+			}
+		}
+		if contains(img, "windows") {
+			set_os("windows", e)
+		} else {
+			set_os("linux", e)
+		}
+	}
+}
+
+func ini(root, p, lines) {
+	for i, l := range lines {
+		t := trim(l)
+		if has_prefix(t, ";") || has_prefix(t, "#") || !contains(t, "=") {
+			continue
+		}
+		kv := split(t, "=")
+		k := to_lower(trim(kv[0]))
+		v := to_lower(trim(split(kv[1], ";")[0]))
+		v = replace(replace(v, "\"", ""), "'", "")
+		F_ini[k] = v
+		F_inie[k] = ev(root, p, i, l)
+	}
+}
+
+// charset_of: the connection charset a (lower-cased) line sets, or "".
+func charset_of(lo) {
+	cs := ""
+	g := regex_groups(lo, "set_charset\\([^,)]*,[[:space:]]*['\"]([a-z0-9_-]+)")
+	if len(g) < 2 {
+		g = regex_groups(lo, "set_charset\\(['\"]([a-z0-9_-]+)")
+	}
+	if len(g) < 2 {
+		g = regex_groups(lo, "charset['\"]?[[:space:]]*(=>|=|:)[[:space:]]*['\"]?([a-z0-9_-]+)")
+		if len(g) >= 3 {
+			cs = g[2]
+		}
+	} else {
+		cs = g[1]
+	}
+	if cs == "" {
+		g = regex_groups(lo, "set names[[:space:]]+['\"]?([a-z0-9_]+)")
+		if len(g) >= 2 {
+			cs = g[1]
+		}
+	}
+	if cs == "php" {
+		return ""
+	}
+	return cs
+}
+
+// charset_file: one file per arena, so a repository of tens of thousands of files never accumulates its text in memory
+// (machin only frees loop allocations when the goroutine ends). Keeps the first gb18030 hit, else the first other charset.
+func charset_file(root, p) {
+	if file_size(p) > 3000000 {
+		return
+	}
+	hit := ""
+	hitline := 0
+	hittext := ""
+	arena {
+		for i, l := range split(read_file(p), "\n") {
+			lo := to_lower(l)
+			if !contains(lo, "charset") && !contains(lo, "set names") {
+				continue
+			}
+			cs := charset_of(lo)
+			if cs == "" {
+				continue
+			}
+			if cs == "gb18030" && hit != "gb18030" {
+				hit = escape(cs)
+				hitline = i + 1
+				hittext = escape(trim(l))
+			} else if hit == "" {
+				hit = escape(cs)
+				hitline = i + 1
+				hittext = escape(trim(l))
+			}
+		}
+	}
+	if hit == "" {
+		return
+	}
+	e := Ev{file: rel(root, p), line: hitline, text: hittext}
+	if hit == "gb18030" {
+		F_charset = "gb18030"
+		F_charsetev = append(F_charsetev, e)
+	} else if F_charset != "gb18030" {
+		F_charset = hit
+		F_charsetev = append(F_charsetev, e)
+	}
+}
+
+func apache(root, p, lines) {
+	for i, l := range lines {
+		t := trim(l)
+		if has_prefix(t, "#") {
+			continue
+		}
+		e := ev(root, p, i, l)
+		if regex_match(t, "^(LoadModule[[:space:]]+php[0-9]*_module|SetHandler[[:space:]]+application/x-httpd-php|AddHandler[[:space:]]+application/x-httpd-php|php_(value|flag|admin_value))") {
+			set_sapi("modphp", e)
+		} else if regex_match(t, "(proxy:fcgi|php-fpm|SetHandler[[:space:]]+\"?proxy:)") {
+			set_sapi("fpm", e)
+		}
+	}
+}
+
+func hints(root, p) {
+	d := read_file(p)
+	if json_valid(d) {
+		e := Ev{file: rel(root, p), line: 1, text: "declared hint (not verified)"}
+		v, _ := json_str(d, ".php")
+		if v != "" && F_phpver == "" {
+			F_phpver = v
+			F_phpev = append(F_phpev, e)
+		}
+		s, _ := json_str(d, ".sapi")
+		if s != "" {
+			set_sapi(s, e)
+		}
+		o, _ := json_str(d, ".os")
+		if o != "" {
+			set_os(o, e)
+		}
+	}
+}
+
+func lock_line(lines, name) {
+	needle := "\"name\": \"" + name + "\""
+	for i, l := range lines {
+		if contains(l, needle) {
+			return i + 1
+		}
+	}
+	return 1
+}
+
+func composer_lock(root, p, d) {
+	F_locks = F_locks + 1
+	if !json_valid(d) {
+		return
+	}
+	lines := split(d, "\n")
+	for _, k := range parse(d, LockDoc{}).packages {
+		F_inst = append(F_inst, Inst{eco: "composer", name: to_lower(k.name), version: k.version, file: rel(root, p), line: lock_line(lines, k.name), dev: false})
+	}
+	tok, e := json_get(d, ".packages-dev")
+	if e == "" && tok != "" {
+		for _, k := range parse(tok, []LockPkg{}) {
+			F_inst = append(F_inst, Inst{eco: "composer", name: to_lower(k.name), version: k.version, file: rel(root, p), line: lock_line(lines, k.name), dev: true})
+		}
+	}
+}
+
+func lead(l) {
+	n := 0
+	for n < len(l) && substr(l, n, n+1) == " " {
+		n = n + 1
+	}
+	return n
+}
+
+// npm_lock: line scan of a pretty-printed package-lock.json (v1 "dependencies", v2/v3 "packages").
+// A package is a `"key": {` line whose child `"version"` line is one indent step deeper.
+func npm_lock(root, p, d) {
+	F_npmlocks = F_npmlocks + 1
+	lines := split(d, "\n")
+	step := 2
+	for _, l := range lines {
+		if contains(l, "\"lockfileVersion\"") {
+			if lead(l) > 0 {
+				step = lead(l)
+			}
+			break
+		}
+	}
+	key := ""
+	kline := 0
+	kind := 0
+	cur := -1
+	seen := make(map[string]bool)
+	for i, l := range lines {
+		g := regex_groups(l, "^ *\"([^\"]*)\": \\{$")
+		if len(g) >= 2 {
+			key = g[1]
+			kline = i + 1
+			kind = lead(l)
+			cur = -1
+			continue
+		}
+		if key == "" || lead(l) != kind+step {
+			continue
+		}
+		v := regex_groups(l, "^ *\"version\": \"([^\"]+)\"")
+		if len(v) >= 2 {
+			name := key
+			if contains(key, "node_modules/") {
+				parts := split(key, "node_modules/")
+				name = parts[len(parts)-1]
+			} else if contains(key, "/") && !has_prefix(key, "@") {
+				name = ""
+			}
+			if name != "" && !(key == "") {
+				id := name + "@" + v[1]
+				if seen[id] {
+					cur = -1
+					continue
+				}
+				seen[id] = true
+				F_inst = append(F_inst, Inst{eco: "npm", name: to_lower(name), version: v[1], file: rel(root, p), line: kline, dev: false})
+				cur = len(F_inst) - 1
+			}
+			continue
+		}
+		if cur >= 0 && regex_match(l, "^ *\"dev\": true") {
+			F_inst[cur].dev = true
+		}
+	}
+}
+
+func dir_of(p) {
+	parts := split(p, "/")
+	return join(parts[0:len(parts)-1], "/")
+}
+
+func py_dev(p) {
+	for _, tok := range split(to_lower(regex_replace(p, "[^A-Za-z0-9]+", " ")), " ") {
+		if in_set(tok, "dev|develop|development|test|tests|testing|lint|docs|doc|ci|tox|typing|mypy|qa") {
+			return true
+		}
+	}
+	return false
+}
+
+func is_req_file(p) {
+	n := to_lower(base(p))
+	if !has_suffix(n, ".txt") {
+		return false
+	}
+	if regex_match(n, "(^|[-_.])requirements([-_.].*)?\\.txt$") {
+		return true
+	}
+	return base(dir_of(p)) == "requirements"
+}
+
+// py_req: requirements.txt. Exact pins (==, ===) give a version; anything else is recorded UNPINNED
+// (empty version -> never "safe"). Follows `-r other.txt`.
+func py_req(root, p, dev0) {
+	if F_pyseen[p] {
+		return
+	}
+	F_pyseen[p] = true
+	d := read_file(p)
+	if d == "" {
+		return
+	}
+	F_pyfiles = F_pyfiles + 1
+	F_pyreqs = F_pyreqs + 1
+	gen := contains(d, "autogenerated by pip-compile") || contains(d, "# via ") || contains(d, "--hash=")
+	partial := false
+	dev := dev0 || py_dev(rel(root, p))
+	for i, l := range split(d, "\n") {
+		t := trim(l)
+		if t == "" || has_prefix(t, "#") || has_prefix(t, "--") {
+			continue
+		}
+		if has_prefix(t, "-r ") || has_prefix(t, "-r\t") {
+			inc := trim(substr(t, 2, len(t)))
+			if !has_prefix(inc, "/") {
+				inc = dir_of(p) + "/" + inc
+			}
+			py_req(root, inc, dev)
+			continue
+		}
+		if has_prefix(t, "-") {
+			continue
+		}
+		t = trim(split(t, " #")[0])
+		t = trim(split(t, ";")[0])
+		if has_suffix(t, "\\") {
+			t = trim(substr(t, 0, len(t)-1))
+		}
+		g := regex_groups(t, "^([A-Za-z0-9][A-Za-z0-9._-]*)(\\[[^]]*\\])?[[:space:]]*(.*)$")
+		if len(g) < 4 {
+			partial = true
+			continue
+		}
+		ver := ""
+		m := regex_groups(trim(g[3]), "^===?[[:space:]]*([^,[:space:]]+)$")
+		if len(m) >= 2 && !contains(m[1], "*") {
+			ver = m[1]
+		}
+		if ver == "" {
+			partial = true
+		}
+		F_inst = append(F_inst, Inst{eco: "pypi", name: pkgnorm("pypi", g[1]), version: ver, file: rel(root, p), line: i + 1, dev: dev})
+	}
+	if !gen || partial {
+		F_pypartial = true
+	}
+}
+
+func py_poetry(root, p, d) {
+	F_pyfiles = F_pyfiles + 1
+	F_poetry = F_poetry + 1
+	name := ""
+	ver := ""
+	line := 0
+	dev := false
+	infields := false
+	lines := split(d, "\n")
+	lines = append(lines, "[[package]]")
+	for i, l := range lines {
+		t := trim(l)
+		if t == "[[package]]" {
+			if name != "" && ver != "" {
+				F_inst = append(F_inst, Inst{eco: "pypi", name: pkgnorm("pypi", name), version: ver, file: rel(root, p), line: line, dev: dev})
+			}
+			name = ""
+			ver = ""
+			dev = false
+			infields = true
+			continue
+		}
+		if has_prefix(t, "[") {
+			infields = false
+			continue
+		}
+		if !infields {
+			continue
+		}
+		g := regex_groups(t, "^name = \"([^\"]*)\"$")
+		if len(g) >= 2 {
+			name = g[1]
+			line = i + 1
+			continue
+		}
+		g = regex_groups(t, "^version = \"([^\"]*)\"$")
+		if len(g) >= 2 {
+			ver = g[1]
+			continue
+		}
+		if t == "category = \"dev\"" {
+			dev = true
+		}
+		if has_prefix(t, "groups = [") && !contains(t, "\"main\"") {
+			dev = true
+		}
+	}
+}
+
+// go_mod: modules the build uses. go.mod `require` is authoritative (MVS picks these versions). With
+// `go` >= 1.17 it lists every module needed to build (complete); older files omit transitive modules, so go.sum
+// (highest zip-hash version of each module not in go.mod) is read as a labelled inference and absence stops being proof.
+func go_mod(root, p, d) {
+	F_gomods = F_gomods + 1
+	gv := regex_groups(d, "(^|\n)go[[:space:]]+([0-9]+)\\.([0-9]+)")
+	complete := len(gv) >= 4 && (parse_int(gv[2]) > 1 || parse_int(gv[3]) >= 17)
+	if !complete {
+		F_gopartial = true
+	}
+	ctx := ""
+	reqs := make(map[string]bool)
+	repl := make(map[string]string)
+	rver := make(map[string]string)
+	order := []string{}
+	over := make(map[string]string)
+	oline := make(map[string]int)
+	for i, l := range split(d, "\n") {
+		t := trim(split(l, "//")[0])
+		if t == "" {
+			continue
+		}
+		if t == ")" {
+			ctx = ""
+			continue
+		}
+		if regex_match(t, "^(require|replace|exclude|retract)[[:space:]]*\\($") {
+			ctx = split(t, " ")[0]
+			ctx = split(ctx, "(")[0]
+			continue
+		}
+		body := t
+		kind := ctx
+		for _, kw := range []string{"require", "replace"} {
+			if has_prefix(t, kw+" ") || has_prefix(t, kw+"\t") {
+				kind = kw
+				body = trim(substr(t, len(kw), len(t)))
+			}
+		}
+		if kind == "require" {
+			g := regex_groups(body, "^([^[:space:]]+)[[:space:]]+(v[^[:space:]]+)$")
+			if len(g) >= 3 {
+				n := to_lower(g[1])
+				if !reqs[n] {
+					order = append(order, n)
+				}
+				reqs[n] = true
+				over[n] = g[2]
+				oline[n] = i + 1
+			}
+		} else if kind == "replace" {
+			g := regex_groups(body, "^([^[:space:]]+)([[:space:]]+(v[^[:space:]]+))?[[:space:]]+=>[[:space:]]+([^[:space:]]+)([[:space:]]+(v[^[:space:]]+))?$")
+			if len(g) >= 7 {
+				repl[to_lower(g[1])] = g[4]
+				rver[to_lower(g[1])] = g[6]
+				if !has(over, to_lower(g[1])) {
+					oline[to_lower(g[1])] = i + 1
+				}
+			}
+		}
+	}
+	file := rel(root, p)
+	for _, n := range order {
+		target := repl[n]
+		if target != "" {
+			note := "replaced by " + target
+			if rver[n] != "" {
+				note = note + " " + rver[n]
+			}
+			F_inst = append(F_inst, Inst{eco: "go", name: n, version: "", file: file, line: oline[n], dev: false, note: note})
+			if rver[n] != "" && !has_prefix(target, ".") && !has_prefix(target, "/") {
+				F_inst = append(F_inst, Inst{eco: "go", name: to_lower(target), version: rver[n], file: file, line: oline[n], dev: false, note: "replacement for " + n})
+			}
+			continue
+		}
+		F_inst = append(F_inst, Inst{eco: "go", name: n, version: over[n], file: file, line: oline[n], dev: false})
+	}
+	if !complete {
+		sp := dir_of(p) + "/go.sum"
+		sd := read_file(sp)
+		if sd != "" {
+			best := make(map[string]string)
+			bl := make(map[string]int)
+			for i, l := range split(sd, "\n") {
+				g := regex_groups(trim(l), "^([^[:space:]]+)[[:space:]]+(v[^[:space:]/]+)[[:space:]]+h1:")
+				if len(g) < 3 {
+					continue
+				}
+				n := to_lower(g[1])
+				if reqs[n] || repl[n] != "" {
+					continue
+				}
+				c, ok := vcmp(g[2], best[n])
+				if best[n] == "" || (ok && c > 0) {
+					best[n] = g[2]
+					bl[n] = i + 1
+				}
+			}
+			for _, n := range sort(keys(best)) {
+				F_inst = append(F_inst, Inst{eco: "go", name: n, version: best[n], file: rel(root, sp), line: bl[n], dev: false, note: "inferred from go.sum: go.mod declares go < 1.17"})
+			}
+		}
+	}
+}
+
+func gather(root) {
+	F_root = root
+	hp := []string{}
+	sb := []string{}
+	for _, p := range walk(root) {
+		n := base(p)
+		F_files = F_files + 1
+		F_paths = append(F_paths, p)
+		// files inside hidden tool folders (.claude/, .github/, .idea/...) are tooling, not the application: they do not make a repo a PHP one
+		if (ext_in(n, []string{"php", "inc", "phtml"}) || n == "composer.json" || n == "composer.lock" || n == "php.ini") && !contains(rel(root, p), "/.") && !has_prefix(rel(root, p), ".") {
+			F_hasphp = true
+		}
+		if n == "composer.lock" {
+			composer_lock(root, p, read_file(p))
+		}
+		if n == "composer.json" {
+			F_cjson = true
+		}
+		if n == "package-lock.json" || n == "npm-shrinkwrap.json" {
+			npm_lock(root, p, read_file(p))
+		}
+		if n == "yarn.lock" {
+			yarn_lock(root, p, read_file(p))
+		}
+		if n == "pnpm-lock.yaml" {
+			pnpm_lock(root, p, read_file(p))
+		}
+		if n == "package.json" {
+			F_pkgjson = true
+		}
+		if n == "go.mod" {
+			go_mod(root, p, read_file(p))
+		}
+		if n == "pom.xml" {
+			mvn_pom(root, p)
+		}
+		if n == "gradle.lockfile" {
+			gradle_lock(root, p, read_file(p))
+		}
+		if n == "build.gradle" || n == "build.gradle.kts" {
+			gradle_build(root, p, read_file(p))
+		}
+		if n == "libs.versions.toml" {
+			gradle_catalog(root, p, read_file(p))
+		}
+		if has_suffix(n, ".java") || has_suffix(n, ".kt") || has_suffix(n, ".scala") {
+			F_hasjava = true
+		}
+		if has_suffix(n, ".go") {
+			F_hasgo = true
+		}
+		if n == "poetry.lock" {
+			py_poetry(root, p, read_file(p))
+		}
+		if is_req_file(p) {
+			py_req(root, p, false)
+		}
+		if n == "pyproject.toml" || n == "setup.py" || n == "setup.cfg" || n == "Pipfile" || has_suffix(n, ".py") {
+			F_pymf = true
+		}
+		if is_sbom_name(n) {
+			sb = append(sb, p)
+			continue
+		}
+		if n == "guet.json" {
+			hp = append(hp, p)
+			continue
+		}
+		if file_size(p) <= 3000000 {
+			if has_prefix(n, "Dockerfile") || has_suffix(n, ".dockerfile") {
+				dockerfile(root, p, split(read_file(p), "\n"))
+			}
+			if has_suffix(n, ".ini") {
+				ini(root, p, split(read_file(p), "\n"))
+			}
+			if n == ".htaccess" || has_suffix(n, ".conf") || has_prefix(n, "httpd") || has_prefix(n, "apache") {
+				apache(root, p, split(read_file(p), "\n"))
+			}
+		}
+		if ext_in(n, []string{"php", "inc", "phtml", "ini", "env", "yml", "yaml", "cnf", "conf", "json"}) {
+			charset_file(root, p)
+		}
+	}
+	for _, p := range hp {
+		hints(root, p)
+	}
+	for _, p := range sb {
+		sbom_file(root, p)
+	}
+	if F_phpver != "" {
+		F_hasphp = true
+	}
+}

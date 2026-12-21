@@ -1,0 +1,56 @@
+// rules.src — rule lookup: built-in (embedded, curated) > approved (rules dir) ; pending never decides.
+var RULES_DIR = ""
+
+func find_rule(id) {
+	for _, js := range builtin_rules() {
+		r := parse(js, Rule{})
+		if r.cve == id {
+			return r, "builtin"
+		}
+	}
+	if RULES_DIR != "" {
+		p := RULES_DIR + "/approved/" + id + ".json"
+		if stat_kind(p) == 1 {
+			return parse(read_file(p), Rule{}), "approved"
+		}
+		q := RULES_DIR + "/pending/" + id + ".json"
+		if stat_kind(q) == 1 {
+			return Rule{}, "pending"
+		}
+	}
+	return Rule{}, "none"
+}
+
+func stat_kind(p) {
+	k, _, _ := stat(p)
+	return k
+}
+
+func rule_ids() {
+	out := []string{}
+	for _, js := range builtin_rules() {
+		out = append(out, parse(js, Rule{}).cve)
+	}
+	if RULES_DIR != "" && stat_kind(RULES_DIR+"/approved") == 2 {
+		for _, n := range sort(list_dir(RULES_DIR + "/approved")) {
+			if has_suffix(n, ".json") {
+				out = append(out, substr(n, 0, len(n)-5))
+			}
+		}
+	}
+	return out
+}
+
+func evaluate(id) {
+	r, st := find_rule(id)
+	if st == "builtin" || st == "approved" {
+		return run_rule(r, st)
+	}
+	why := "no-rule: guet has no condition rule for " + id + "; it is NOT assumed safe"
+	title := "no rule for this CVE yet"
+	if st == "pending" {
+		why = "no-rule: a proposed rule for " + id + " awaits human review; it is NOT assumed safe"
+		title = "rule proposed, not yet approved"
+	}
+	return Res{cve: id, title: title, verdict: "LIKELY", reason: why, state: st, conds: []Cond{}, mitig: []string{}, fix: ""}
+}

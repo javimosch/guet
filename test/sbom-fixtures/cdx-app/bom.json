@@ -1,0 +1,119 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-17T10:00:00Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "author": "anchore",
+          "name": "syft",
+          "version": "1.18.0"
+        }
+      ]
+    },
+    "component": {
+      "bom-ref": "root",
+      "type": "file",
+      "name": "/app"
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "pkg:npm/lodash@4.17.20",
+      "type": "library",
+      "name": "lodash",
+      "version": "4.17.20",
+      "purl": "pkg:npm/lodash@4.17.20",
+      "scope": "required"
+    },
+    {
+      "bom-ref": "pkg:npm/%40babel/core@7.0.0",
+      "type": "library",
+      "name": "core",
+      "version": "7.0.0",
+      "group": "@babel",
+      "purl": "pkg:npm/%40babel/core@7.0.0",
+      "scope": "required"
+    },
+    {
+      "bom-ref": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1?type=jar",
+      "type": "library",
+      "name": "log4j-core",
+      "version": "2.14.1",
+      "group": "org.apache.logging.log4j",
+      "purl": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1?type=jar",
+      "scope": "required"
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/gin-gonic/gin@v1.7.0",
+      "type": "library",
+      "name": "gin",
+      "version": "v1.7.0",
+      "purl": "pkg:golang/github.com/gin-gonic/gin@v1.7.0",
+      "scope": "required"
+    },
+    {
+      "bom-ref": "pkg:pypi/Django@2.2",
+      "type": "library",
+      "name": "Django",
+      "version": "2.2",
+      "purl": "pkg:pypi/Django@2.2",
+      "scope": "required"
+    },
+    {
+      "bom-ref": "pkg:composer/guzzlehttp/guzzle@7.0.0",
+      "type": "library",
+      "name": "guzzle",
+      "version": "7.0.0",
+      "group": "guzzlehttp",
+      "purl": "pkg:composer/guzzlehttp/guzzle@7.0.0",
+      "scope": "required"
+    },
+    {
+      "bom-ref": "pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&distro=debian-12",
+      "type": "library",
+      "name": "libssl3",
+      "version": "3.0.11-1~deb12u2",
+      "purl": "pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&distro=debian-12",
+      "scope": "required"
+    },
+    {
+      "bom-ref": "pkg:generic/php@8.3.36",
+      "type": "application",
+      "name": "php",
+      "version": "8.3.36",
+      "purl": "pkg:generic/php@8.3.36",
+      "scope": "required"
+    },
+    {
+      "bom-ref": "no-purl-lib",
+      "type": "library",
+      "name": "no-purl-lib",
+      "version": "1.0",
+      "scope": "required"
+    },
+    {
+      "bom-ref": "pkg:npm/webapp@1.0.0",
+      "type": "library",
+      "name": "webapp",
+      "version": "1.0.0",
+      "purl": "pkg:npm/webapp@1.0.0",
+      "scope": "required",
+      "components": [
+        {
+          "bom-ref": "pkg:npm/jest@27.0.0",
+          "type": "library",
+          "name": "jest",
+          "version": "27.0.0",
+          "purl": "pkg:npm/jest@27.0.0",
+          "scope": "excluded"
+        }
+      ]
+    }
+  ]
+}

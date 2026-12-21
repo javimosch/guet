@@ -1,0 +1,6 @@
+{"fetched_at":1796083200,"kev_catalog":"demo","errors":[],"advisories":[
+ {"cve":"CVE-2026-150691","title":"OPcache JIT memory corruption (race at worker termination)","kev":true,"severity":"critical","epss":"0.62","products":["PHP core"],"sources":["phpnet","kev"],"pkgs":[],"fixed_in":["8.3.38"]},
+ {"cve":"CVE-2026-151070","title":"MySQLnd escaping bypass (gb18030) leads to SQL injection","kev":false,"severity":"high","epss":"0.11","products":["PHP core"],"sources":["phpnet"],"pkgs":[],"fixed_in":["8.3.38"]},
+ {"cve":"CVE-2026-128988","title":"escapeshellarg bypass on multi-byte codepages","kev":false,"severity":"high","epss":"0.04","products":["PHP core"],"sources":["phpnet"],"pkgs":[],"fixed_in":["8.3.38"]},
+ {"cve":"CVE-2099-5000","title":"Example advisory no approved rule covers yet","kev":true,"severity":"critical","epss":"0.91","products":["PHP core"],"sources":["kev"],"pkgs":[],"fixed_in":[]},
+ {"cve":"CVE-2099-5001","title":"Another advisory awaiting a rule","kev":false,"severity":"medium","epss":"0.02","products":["PHP core"],"sources":["phpnet"],"pkgs":[],"fixed_in":[]}]}

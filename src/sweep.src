@@ -1,0 +1,385 @@
+// sweep.src — `guet sweep`: the whole 12-hourly job in ONE command, for hosts where guet is run remotely (RemoteFS, cron).
+// It re-executes this binary for scan / feeds / rules / dashboard, so every rule of those commands is reused, and prints ONE
+// compact JSON document (default <= 10000 bytes: RemoteFS cuts tool output at ~12 KB). Secrets come from files (*_FILE), never from argv.
+type Delivery struct {
+	key     string
+	message string
+}
+
+type Needed struct {
+	cve      string
+	title    string
+	kev      bool
+	epss     string
+	severity string
+	state    string
+	text     string
+	fixed_in []string
+	packages []string
+}
+
+func shq(s) {
+	return "'" + replace(s, "'", "'\\''") + "'"
+}
+
+func secret(name) {
+	v := env(name)
+	if v != "" {
+		return v
+	}
+	f := env(name + "_FILE")
+	if f != "" {
+		return trim(read_file(f))
+	}
+	return ""
+}
+
+func self_exe() {
+	e := args()[0]
+	if contains(e, "/") {
+		return e
+	}
+	c, out, _ := exec("command -v " + shq(e))
+	if c == 0 && trim(out) != "" {
+		return trim(out)
+	}
+	return e
+}
+
+func sweep_fail(sd, msg) {
+	scan_log(sd, "all", "error", 1, 0, 0, msg)
+	remove(sd + "/sweep.lock")
+	println("{\"success\":false,\"error\":" + json_quote(msg) + "}")
+	exit(1)
+}
+
+type LinksRes struct {
+	warnings []string
+}
+
+func safe_name(s) {
+	return regex_match(s, "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+}
+
+func safe_branch(s) {
+	return regex_match(s, "^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$") && !contains(s, "..")
+}
+
+func safe_abs(s) {
+	return has_prefix(s, "/") && !regex_match(s, "[\n\r]") && !contains(s, "..")
+}
+
+func safe_url(s) {
+	return regex_match(s, "^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$") && !contains(s, "..")
+}
+
+func git_prefix() {
+	p := "env GIT_TERMINAL_PROMPT=0 "
+	g := env("GUET_GIT_SSH_COMMAND")
+	if g != "" {
+		p = p + "GIT_SSH_COMMAND=" + shq(g) + " "
+	}
+	return p
+}
+
+// refresh_worktree: fetch the branch into the clone, then keep a guet-owned worktree (outside the clone's own tree) on that exact commit.
+func refresh_worktree(r, wsroot) {
+	if !safe_abs(r.clone) || !safe_branch(r.branch) {
+		return "", "refresh refused: clone must be an absolute path and branch a plain branch name"
+	}
+	g := git_prefix()
+	c := "timeout 180 " + g + "git -C " + shq(r.clone)
+	_, sh, _ := exec(c + " rev-parse --is-shallow-repository 2>/dev/null")
+	depth := ""
+	if trim(sh) == "true" {
+		depth = " --depth 1"
+	}
+	fc, fout, _ := exec(c + " fetch --no-tags --prune" + depth + " origin " + shq(r.branch) + " 2>&1")
+	if fc != 0 {
+		return "", "git fetch failed for " + r.name + ": " + substr(trim(fout), 0, 200)
+	}
+	rc, sha, _ := exec(c + " rev-parse --verify " + shq("origin/"+r.branch+"^{commit}") + " 2>/dev/null || " + c + " rev-parse --verify FETCH_HEAD^{commit}")
+	sha = trim(sha)
+	if rc != 0 || !regex_match(sha, "^[0-9a-f]{40}$") {
+		return "", "could not resolve " + r.branch + " for " + r.name
+	}
+	wt := wsroot + "/" + r.name
+	if stat_kind(wt+"/.git") == 0 {
+		ac, aout, _ := exec(c + " worktree add --force --detach " + shq(wt) + " " + sha + " 2>&1")
+		if ac != 0 {
+			return "", "git worktree add failed for " + r.name + ": " + substr(trim(aout), 0, 200)
+		}
+		return wt, ""
+	}
+	cc, cout, _ := exec("timeout 120 " + g + "git -C " + shq(wt) + " checkout --force --detach " + sha + " 2>&1")
+	if cc != 0 {
+		return "", "git checkout failed for " + r.name + ": " + substr(trim(cout), 0, 200)
+	}
+	return wt, ""
+}
+
+func read_digests(dir) {
+	out := []Delivery{}
+	if stat_kind(dir) != 2 {
+		return out
+	}
+	for _, n := range sort(list_dir(dir)) {
+		if has_suffix(n, ".md") {
+			t := trim(read_file(dir + "/" + n))
+			if t != "" {
+				out = append(out, Delivery{key: substr(n, 0, len(n)-3), message: t})
+			}
+		}
+	}
+	return out
+}
+
+func cut_text(s, n) {
+	if len(s) <= n {
+		return s
+	}
+	return substr(s, 0, n) + "…(cut)"
+}
+
+func render_sweep(sum, scan_exit, events, deliveries, needed, warnings, dash, level) {
+	ev := events
+	nd := needed
+	dv := deliveries
+	if level >= 1 {
+		nn := []Needed{}
+		for _, n := range nd {
+			n.text = cut_text(n.text, 300)
+			nn = append(nn, n)
+		}
+		nd = nn
+	}
+	if level >= 2 {
+		ev = []string{}
+		if len(nd) > 3 {
+			nd = nd[0:3]
+		}
+	}
+	if level >= 3 {
+		dd := []Delivery{}
+		for _, d := range dv {
+			dd = append(dd, Delivery{key: d.key, message: cut_text(d.message, 700)})
+		}
+		dv = dd
+		nd = []Needed{}
+	}
+	if level >= 4 {
+		dd := []Delivery{}
+		for _, d := range dv {
+			dd = append(dd, Delivery{key: d.key, message: cut_text(d.message, 250)})
+		}
+		dv = dd
+	}
+	changed := sum.changed > 0 || len(deliveries) > 0
+	return "{\"success\":true,\"guet\":\"" + VERSION + "\",\"scan_exit\":" + str(scan_exit) + ",\"changed\":" + tf(changed) +
+		",\"cut_level\":" + str(level) + ",\"summary\":" + replace(replace(json(sum), ",\"digest\":\"\"", ""), "\"event\":\"summary\",", "") + ",\"events\":[" + join(ev, ",") + "],\"deliveries\":" + json(dv) +
+		",\"rules_needed\":" + json(nd) + ",\"warnings\":" + json(warnings) + ",\"dashboard\":" + dash + "}"
+}
+
+// only_scan: a read-only scan of ONE repository for an on-demand check. It never touches the ledger, latest.json, triage decisions,
+// manifest.resolved.json or digests, so the 12-hourly job's deltas are unaffected. Prints one compact JSON and exits.
+func only_scan(sd, sel, now0, warnings) {
+	mf := sd + "/tmp/only.json"
+	write_file(mf, json(Manifest{repos: sel}))
+	cmd := shq(self_exe()) + " scan --workspace " + shq(sd+"/ws") + " --manifest " + shq(mf) + " --full --feeds-dir " + shq(sd+"/feeds") + " --rules-dir " + shq(sd+"/rules") + " --now " + str(now0)
+	code, _, _ := exec("timeout 600 " + cmd + " > " + shq(sd+"/tmp/only.ndjson") + " 2> " + shq(sd+"/tmp/only.err"))
+	if code != 0 && code != 90 && code != 91 {
+		msg := "guet scan failed (exit " + str(code) + "): " + cut_text(trim(read_file(sd+"/tmp/only.err")), 300)
+		scan_log(sd, sel[0].name, "error", code, 0, 0, msg)
+		remove(sd + "/sweep.lock")
+		println("{\"success\":false,\"error\":" + json(msg) + "}")
+		exit(1)
+	}
+	vs := []string{}
+	sumline := ""
+	for _, l := range split(read_file(sd+"/tmp/only.ndjson"), "\n") {
+		if contains(l, "\"event\":\"summary\"") {
+			sumline = l
+		} else if contains(l, "\"event\":\"verdict\"") && len(vs) < 60 {
+			vs = append(vs, l)
+		}
+	}
+	sum := parse(sumline, Sum{})
+	sum.digest = ""
+	scan_log(sd, sel[0].name, "ok", code, sum.affected, sum.likely, "")
+	remove(sd + "/sweep.lock")
+	println("{\"success\":true,\"only\":" + json(sel[0].name) + ",\"scan_exit\":" + str(code) + ",\"summary\":" + replace(replace(json(sum), ",\"digest\":\"\"", ""), "\"event\":\"summary\",", "") + ",\"verdicts\":[" + join(vs, ",") + "],\"warnings\":" + json(warnings) + "}")
+	exit(0)
+}
+
+func sweep_cmd(a) {
+	scan_flags(a)
+	mfarg := opt(a, "--manifest")
+	if mfarg == "" {
+		println("{\"success\":false,\"error\":\"--manifest FILE or - (stdin) is required\"}")
+		exit(1)
+	}
+	mtext := ""
+	if mfarg == "-" {
+		mtext = read_stdin()
+	} else {
+		mtext = read_file(mfarg)
+	}
+	sd := opt(a, "--state-dir")
+	if sd == "" {
+		sd = env("GUET_STATE_DIR")
+	}
+	if sd == "" || !safe_abs(sd) {
+		println("{\"success\":false,\"error\":\"--state-dir (an absolute path) or GUET_STATE_DIR is required\"}")
+		exit(1)
+	}
+	if mtext == "" || !json_valid(mtext) {
+		println("{\"success\":false,\"error\":\"the manifest is empty or not JSON\"}")
+		exit(1)
+	}
+	maxout := int_opt(a, "--max-output", "GUET_MAX_OUTPUT", 10000)
+	now0 := the_now(a)
+	for _, d := range []string{"", "/last", "/triage", "/feeds", "/rules", "/ws", "/tmp"} {
+		mkdir(sd + d)
+	}
+	lock := sd + "/sweep.lock"
+	if stat_kind(lock) == 1 && now0-parse_int(trim(read_file(lock))) < 1800 {
+		println("{\"success\":false,\"error\":\"a guet sweep is already running in this state directory\"}")
+		exit(1)
+	}
+	write_file(lock, str(now0))
+	exe := self_exe()
+	warnings := []string{}
+	repos := []Repo{}
+	for _, r := range parse(mtext, Manifest{}).repos {
+		if !safe_name(r.name) {
+			warnings = append(warnings, "skipped a repository with an invalid name")
+			continue
+		}
+		if r.url != "" && (!safe_url(r.url) || len(r.url) > 200) {
+			warnings = append(warnings, "repository "+r.name+": url must be an https link; ignored")
+			r.url = ""
+		}
+		if r.ref != "" && !safe_branch(r.ref) {
+			r.ref = ""
+		}
+		if r.clone != "" {
+			p, w := refresh_worktree(r, sd+"/ws")
+			if w != "" {
+				warnings = append(warnings, w)
+			}
+			if p != "" {
+				r.path = p
+			} else if stat_kind(sd+"/ws/"+r.name) == 2 {
+				r.path = sd + "/ws/" + r.name
+			}
+		}
+		if r.path == "" || !safe_abs(r.path) {
+			warnings = append(warnings, "repository "+r.name+" has no usable absolute path")
+			continue
+		}
+		repos = append(repos, r)
+	}
+	only := opt(a, "--only")
+	if only != "" {
+		sel := []Repo{}
+		for _, r := range repos {
+			if r.name == only {
+				sel = append(sel, r)
+			}
+		}
+		if len(sel) == 0 {
+			remove(lock)
+			println("{\"success\":false,\"error\":\"no repository named " + only + " in the manifest\"}")
+			exit(1)
+		}
+		only_scan(sd, sel, now0, warnings)
+	}
+	resolved := sd + "/manifest.resolved.json"
+	write_file(resolved, json(Manifest{repos: repos}))
+	feeds := has_flag(a, "--feeds") || env("GUET_FEEDS") == "1"
+	if feeds {
+		fc, _, _ := exec("timeout 600 " + shq(exe) + " feeds fetch --feeds-dir " + shq(sd+"/feeds") + " --manifest " + shq(resolved) + " > " + shq(sd+"/last/feeds.json") + " 2>&1")
+		if fc != 0 {
+			warnings = append(warnings, "feed refresh failed, the last snapshot was used: "+cut_text(trim(read_file(sd+"/last/feeds.json")), 160))
+		}
+	}
+	teams := sd + "/last/teams"
+	_, _, _ = exec("rm -rf " + shq(teams))
+	cmd := shq(exe) + " scan --workspace " + shq(sd+"/ws") + " --manifest " + shq(resolved) + " --state-out " + shq(sd+"/next.json") +
+		" --ledger-out " + shq(sd+"/ledger.next.json") + " --digest-out " + shq(sd+"/last/digest.md") + " --digest-dir " + shq(teams) +
+		" --triage-dir " + shq(sd+"/triage") + " --feeds-dir " + shq(sd+"/feeds") + " --rules-dir " + shq(sd+"/rules") + " --now " + str(now0)
+	if stat_kind(sd+"/sla.json") == 1 {
+		cmd = cmd + " --sla-file " + shq(sd+"/sla.json")
+	}
+	if stat_kind(sd+"/latest.json") == 1 {
+		cmd = cmd + " --state-in " + shq(sd+"/latest.json")
+	}
+	if stat_kind(sd+"/ledger.json") == 1 {
+		cmd = cmd + " --ledger-in " + shq(sd+"/ledger.json")
+	}
+	scode, _, _ := exec("timeout 900 " + cmd + " > " + shq(sd+"/last/events.ndjson") + " 2> " + shq(sd+"/last/scan.err"))
+	if scode != 0 && scode != 90 && scode != 91 {
+		sweep_fail(sd, "guet scan failed (exit "+str(scode)+"); the state was not advanced: "+cut_text(trim(read_file(sd+"/last/scan.err")), 300))
+	}
+	rename(sd+"/next.json", sd+"/latest.json")
+	if stat_kind(sd+"/ledger.next.json") == 1 {
+		rename(sd+"/ledger.next.json", sd+"/ledger.json")
+	}
+	lines := split(read_file(sd+"/last/events.ndjson"), "\n")
+	sumline := ""
+	events := []string{}
+	for _, l := range lines {
+		if contains(l, "\"event\":\"summary\"") {
+			sumline = l
+		} else if len(events) < 20 && (contains(l, "\"event\":\"sla\"") || contains(l, "\"event\":\"fixed\"") || contains(l, "\"event\":\"reopened\"") || contains(l, "\"event\":\"error\"")) {
+			events = append(events, l)
+		}
+	}
+	if sumline == "" {
+		sweep_fail(sd, "guet scan printed no summary")
+	}
+	sum := parse(sumline, Sum{})
+	sum.digest = ""
+	needed := []Needed{}
+	if sum.pending > 0 {
+		_, pout, _ := exec("timeout 60 " + shq(exe) + " rules pending --feeds-dir " + shq(sd+"/feeds") + " --rules-dir " + shq(sd+"/rules"))
+		if json_valid(pout) {
+			for i, pd := range parse(pout, []Pend{}) {
+				if i < 8 {
+					needed = append(needed, Needed{cve: pd.cve, title: pd.title, kev: pd.kev, epss: pd.epss, severity: pd.severity, state: pd.state, text: cut_text(pd.text, 1200), fixed_in: pd.fixed_in, packages: pd.packages})
+				}
+			}
+		}
+	}
+	// tickets that mention the open findings' CVEs (GitLab issues/MRs, EasyRedmine): best effort, never fails the sweep
+	if (env("GUET_GITLAB_GROUP") != "" || env("GUET_REDMINE_URL") != "" || env("EASYREDMINE_BASE_URL") != "") && secret("GITLAB_TOKEN")+secret("EASYREDMINE_API_KEY") != "" {
+		lc, lout, _ := exec("timeout 180 " + shq(exe) + " links refresh --state-dir " + shq(sd))
+		if lc != 0 || !json_valid(trim(lout)) {
+			warnings = append(warnings, "ticket links failed: "+cut_text(trim(lout), 120))
+		} else {
+			for _, w := range parse(trim(lout), LinksRes{}).warnings {
+				warnings = append(warnings, w)
+			}
+		}
+	}
+	dash := "null"
+	if env("GUET_HART_OWNER") != "" && secret("GUET_HART_KEY") != "" {
+		dc, dout, derr := exec("timeout 120 " + shq(exe) + " dashboard publish --state-dir " + shq(sd) + " --feeds-dir " + shq(sd+"/feeds"))
+		if dc == 0 && json_valid(trim(dout)) {
+			dash = trim(dout)
+		} else {
+			warnings = append(warnings, "dashboard publish failed: "+cut_text(trim(derr+dout), 160))
+		}
+	}
+	deliveries := read_digests(teams)
+	level := 0
+	out := render_sweep(sum, scode, events, deliveries, needed, warnings, dash, level)
+	for len(out) > maxout && level < 5 {
+		level = level + 1
+		out = render_sweep(sum, scode, events, deliveries, needed, warnings, dash, level)
+	}
+	scan_log(sd, "all", "ok", scode, sum.affected, sum.likely, "")
+	remove(lock)
+	println(out)
+	exit(0)
+}

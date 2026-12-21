@@ -1,0 +1,144 @@
+{
+  "artifacts": [
+    {
+      "id": "02c178cefda03848",
+      "name": "requests",
+      "version": "2.19.1",
+      "type": "python",
+      "foundBy": "python-installed-package-cataloger",
+      "locations": [
+        {
+          "path": "/usr/lib/python3/site-packages/requests-2.19.1.dist-info/METADATA",
+          "accessPath": "/usr/lib/python3/site-packages/requests-2.19.1.dist-info/METADATA"
+        }
+      ],
+      "licenses": [],
+      "language": "",
+      "cpes": [],
+      "purl": "pkg:pypi/requests@2.19.1",
+      "metadataType": "",
+      "metadata": {}
+    },
+    {
+      "id": "09b3755d91dcbb81",
+      "name": "urllib3",
+      "version": "1.23",
+      "type": "python",
+      "foundBy": "python-installed-package-cataloger",
+      "locations": [
+        {
+          "path": "/usr/lib/python3/site-packages/urllib3-1.23.dist-info/METADATA",
+          "accessPath": "/usr/lib/python3/site-packages/urllib3-1.23.dist-info/METADATA"
+        }
+      ],
+      "licenses": [],
+      "language": "",
+      "cpes": [],
+      "purl": "pkg:pypi/urllib3@1.23",
+      "metadataType": "",
+      "metadata": {}
+    },
+    {
+      "id": "0f36c557e862a80f",
+      "name": "snakeyaml",
+      "version": "1.30",
+      "type": "java-archive",
+      "foundBy": "java-archive-cataloger",
+      "locations": [
+        {
+          "path": "/app/lib/snakeyaml-1.30.jar",
+          "accessPath": "/app/lib/snakeyaml-1.30.jar"
+        }
+      ],
+      "licenses": [],
+      "language": "",
+      "cpes": [],
+      "purl": "pkg:maven/org.yaml/snakeyaml@1.30",
+      "metadataType": "",
+      "metadata": {}
+    },
+    {
+      "id": "0609b2ee7c3d9afd",
+      "name": "express",
+      "version": "4.17.1",
+      "type": "npm",
+      "foundBy": "javascript-package-cataloger",
+      "locations": [
+        {
+          "path": "/app/node_modules/express/package.json",
+          "accessPath": "/app/node_modules/express/package.json"
+        }
+      ],
+      "licenses": [],
+      "language": "",
+      "cpes": [],
+      "purl": "pkg:npm/express@4.17.1",
+      "metadataType": "",
+      "metadata": {}
+    },
+    {
+      "id": "0e0229ca2ded8c20",
+      "name": "php",
+      "version": "8.3.36",
+      "type": "binary",
+      "foundBy": "binary-classifier-cataloger",
+      "locations": [
+        {
+          "path": "/usr/local/bin/php",
+          "accessPath": "/usr/local/bin/php"
+        }
+      ],
+      "licenses": [],
+      "language": "",
+      "cpes": [],
+      "purl": "pkg:generic/php@8.3.36",
+      "metadataType": "",
+      "metadata": {}
+    },
+    {
+      "id": "0d4a9f24defd52cb",
+      "name": "libc6",
+      "version": "2.36-9",
+      "type": "deb",
+      "foundBy": "dpkg-db-cataloger",
+      "locations": [
+        {
+          "path": "/var/lib/dpkg/status",
+          "accessPath": "/var/lib/dpkg/status"
+        }
+      ],
+      "licenses": [],
+      "language": "",
+      "cpes": [],
+      "purl": "pkg:deb/debian/libc6@2.36-9?arch=amd64&distro=debian-12",
+      "metadataType": "",
+      "metadata": {}
+    }
+  ],
+  "artifactRelationships": [],
+  "files": [],
+  "source": {
+    "id": "abc",
+    "name": "registry.example/shop",
+    "version": "sha256:abc",
+    "type": "image",
+    "metadata": {
+      "userInput": "registry.example/shop:1.4.2"
+    }
+  },
+  "distro": {
+    "prettyName": "Debian GNU/Linux 12 (bookworm)",
+    "name": "Debian GNU/Linux",
+    "id": "debian",
+    "version": "12",
+    "versionID": "12"
+  },
+  "descriptor": {
+    "name": "syft",
+    "version": "1.18.0"
+  },
+  "schema": {
+    "version": "16.0.1",
+    "url": "https://raw.githubusercontent.com/anchore/syft/main/schema/json/schema-16.0.1.json"
+  }
+}

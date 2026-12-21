@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>guet — findings</title>
+<style>
+:root{color-scheme:light dark;--bg:#eceee9;--surf:#f8f9f6;--ink:#17211d;--mute:#5d6963;--line:#d3d8d1;--aff:#b84a14;--affbg:#f6e3d8;--lik:#2f58a8;--likbg:#dfe7f6;--ok:#1d6b5e;--okbg:#d9ece7;--acc:#6b5d8a;--accbg:#e8e3f0;--grey:#7a847e;--greybg:#e3e6e2;--mono:ui-monospace,"SF Mono",Consolas,monospace;--sans:-apple-system,"Segoe UI",Roboto,sans-serif}
+@media(prefers-color-scheme:dark){:root{--bg:#111614;--surf:#192019;--ink:#e4eae6;--mute:#93a099;--line:#2b352f;--aff:#ee8b55;--affbg:#3a2418;--lik:#7ea2e8;--likbg:#1c2a45;--ok:#56b8a5;--okbg:#17302a;--acc:#b7a6dc;--accbg:#2a2438;--grey:#93a099;--greybg:#232b26}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--lik)}
+button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--lik);outline-offset:2px}
+.wrap{max-width:1240px;margin:0 auto;padding:22px 26px 60px}
+header.top{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 18px;margin-bottom:6px}
+.logo{font:700 22px var(--mono);letter-spacing:-.03em}.logo i{color:var(--aff);font-style:normal}
+h1{font-size:19px;margin:0;font-weight:600;text-wrap:balance}
+.meta{color:var(--mute);font-size:13px;margin-left:auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.pill{font:600 11px var(--mono);padding:3px 8px;border-radius:99px;letter-spacing:.04em;text-transform:uppercase}
+.pill.demo{background:var(--accbg);color:var(--acc)}
+.banner{border:1px solid var(--aff);background:var(--affbg);color:var(--aff);padding:9px 14px;border-radius:6px;margin:10px 0;font-size:14px}
+.banner[hidden]{display:none}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:10px;margin:14px 0 14px}
+.kpi{all:unset;box-sizing:border-box;cursor:pointer;background:var(--surf);border:1px solid var(--line);border-radius:7px;padding:11px 14px 10px;display:block}
+.kpi:hover{border-color:var(--mute)}
+.kpi[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 -3px var(--ink)}
+.kpi b{display:block;font:600 30px/1.1 var(--mono);font-variant-numeric:tabular-nums}
+.kpi span{font-size:12px;color:var(--mute)}
+.kpi.hot b{color:var(--aff)}.kpi.good b{color:var(--ok)}
+.cols{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px;margin-bottom:14px}
+.card{background:var(--surf);border:1px solid var(--line);border-radius:7px;padding:14px 16px}
+.card h2{font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.07em;color:var(--mute);margin:0 0 10px}
+svg{display:block;width:100%;height:auto}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--mute);margin-top:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.teams{list-style:none;margin:0;padding:0}
+.teams li{display:grid;grid-template-columns:96px 1fr 118px;gap:10px;align-items:center;padding:5px 0;font-size:14px}
+.teams button{all:unset;cursor:pointer;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.teams button:hover{text-decoration:underline}
+.bar{height:8px;background:var(--greybg);border-radius:4px;overflow:hidden;display:flex}
+.bar i{display:block;height:100%}
+.teams small{font:12px var(--mono);color:var(--mute);text-align:right;white-space:nowrap}
+.facts{margin:12px 0 0;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:4px 18px;font-size:12.5px;color:var(--mute)}.facts b{font:600 13px var(--mono);color:var(--ink)}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:0 0 10px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;background:var(--surf)}
+.seg button{all:unset;cursor:pointer;padding:6px 12px;font-size:13px;border-right:1px solid var(--line)}
+.seg button:last-child{border:0}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.seg button:focus-visible{outline:2px solid var(--lik);outline-offset:-2px}
+.toolbar select,.toolbar input{background:var(--surf);border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-size:13px}
+.toolbar input{min-width:190px}
+.spacer{flex:1}
+.count{font-size:13px;color:var(--mute)}
+.tbl{background:var(--surf);border:1px solid var(--line);border-radius:7px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.05em;color:var(--mute);text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+.btn{font:600 12px var(--mono);padding:6px 11px;border:1px solid var(--line);border-radius:6px;background:var(--surf);color:var(--ink);cursor:pointer;text-decoration:none}
+.btn:hover{border-color:var(--ink)}.btn.pri{background:var(--ink);color:var(--surf);border-color:var(--ink)}
+details.trc{margin:8px 0 2px}details.trc summary{cursor:pointer;font:600 12px var(--mono);color:var(--mute)}
+details.trc pre{margin:8px 0 0;padding:10px 12px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-word;background:var(--surf);border:1px solid var(--line);border-radius:6px;font:12px/1.5 var(--mono);color:var(--ink)}
+.c-trk{background:var(--okbg);color:var(--ok)}.c-untrk{background:transparent;color:var(--mute);border:1px dashed var(--line)}
+.tix{margin:12px 0 2px}.tix h3{margin:0 0 6px;font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}
+.tix ul{list-style:none;margin:0;padding:0;display:grid;gap:5px}.tix li{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;font-size:13px}
+.tix a.chip{text-decoration:none}.tix .same{outline:2px solid var(--ink);outline-offset:-1px}.tix .t{color:var(--ink)}.tix .p{color:var(--mute);font:12px var(--mono)}
+tr.row{cursor:pointer}tr.row:hover td{background:color-mix(in srgb,var(--ink) 4%,transparent)}
+tr:last-child td{border-bottom:0}
+td.f b{font-weight:600}td.f .cve{font:12.5px var(--mono);color:var(--mute);margin-left:6px}
+td.f .ttl{display:block;color:var(--mute);font-size:13px;max-width:520px}
+.chip{display:inline-block;font:600 11px var(--mono);padding:2px 7px;border-radius:4px;white-space:nowrap;letter-spacing:.03em}
+.c-aff{background:var(--affbg);color:var(--aff)}.c-lik{background:var(--likbg);color:var(--lik)}.c-ok{background:var(--okbg);color:var(--ok)}.c-acc{background:var(--accbg);color:var(--acc)}.c-grey{background:var(--greybg);color:var(--grey)}
+.due{font:13px var(--mono);white-space:nowrap}.due.late{color:var(--aff);font-weight:600}.due.soon{color:var(--lik)}
+.num{font:13px var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.det td{background:color-mix(in srgb,var(--ink) 3%,transparent);font-size:13px;color:var(--mute)}
+tr.det dl{display:grid;grid-template-columns:max-content 1fr;gap:3px 14px;margin:0}
+tr.det dt{font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.05em}
+tr.det dd{margin:0;color:var(--ink)}
+.empty{padding:34px 16px;text-align:center;color:var(--mute)}
+.empty b{display:block;color:var(--ink);font-size:16px;margin-bottom:4px}
+.act{list-style:none;margin:0;padding:0;max-height:330px;overflow:auto}
+.act li{padding:6px 0;border-bottom:1px solid var(--line);font-size:13px;display:grid;grid-template-columns:70px 1fr;gap:8px}
+.act li:last-child{border:0}.act time{font:12px var(--mono);color:var(--mute)}
+footer{margin-top:22px;color:var(--mute);font-size:12px;display:flex;flex-wrap:wrap;gap:6px 18px}
+@media(max-width:860px){.cols{grid-template-columns:1fr}.meta{margin-left:0}}
+@media(max-width:700px){
+  .wrap{padding:16px 14px 44px}
+  .seg{border:0;background:none;gap:6px;flex-wrap:wrap;overflow:visible;display:flex;width:100%}
+  .seg button{border:1px solid var(--line);border-radius:99px;background:var(--surf);padding:5px 11px}
+  .seg button[aria-pressed=true]{border-color:var(--ink)}
+  .toolbar select,.toolbar input{flex:1 1 140px;min-width:0}.spacer{display:none}.count{width:100%}
+  .tbl{overflow:visible;border:0;background:none}
+  table,tbody{display:block}thead{display:none}
+  tr.row{display:grid;grid-template-columns:auto auto 1fr;gap:6px 10px;align-items:center;padding:11px 13px;margin-bottom:8px;background:var(--surf);border:1px solid var(--line);border-radius:7px}
+  tr.row td{display:block;padding:0;border:0}
+  tr.row td:nth-child(2){grid-column:2/4}
+  tr.row td:nth-child(5){text-align:right}
+  tr.row td:nth-child(n+6){display:none}
+  td.f .cve{white-space:nowrap}td.f .ttl{max-width:none}
+  tr.det{display:block;margin:-6px 0 8px;background:var(--surf);border:1px solid var(--line);border-top:0;border-radius:0 0 7px 7px}
+  tr.det td{display:block;padding:10px 13px}tr.det td:first-child{display:none}
+  tr.det dl{grid-template-columns:1fr}tr.det dt{margin-top:5px}
+}
+.dform[hidden]{display:none}.dform{margin:8px 0 2px;padding:10px 12px;border:1px solid var(--line);border-radius:7px;background:var(--surf);font-size:13px;display:grid;gap:8px}
+.dform label{display:grid;gap:3px;color:var(--mute);font-size:12px}.dform input,.dform textarea,.dform select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+.dform textarea{min-height:56px;resize:vertical}.dform .warn{color:var(--aff);font-weight:600}.dform .err{color:var(--aff)}.dform .row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+@media print{.toolbar,.kpi{break-inside:avoid}.seg,.toolbar select,.toolbar input{display:none}body{background:#fff}}
+@media(prefers-reduced-motion:no-preference){.kpi,.seg button{transition:background .15s,border-color .15s}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <span class="logo">guet<i>_</i></span>
+    <h1 id="title">Findings</h1>
+    <div class="meta"><span id="updated">waiting for the first sweep…</span><span id="demo" class="pill demo" hidden>demo data</span><button id="docsbtn" class="btn" type="button" hidden>Documentation ↗</button></div>
+  </header>
+  <div id="stale" class="banner" role="status" hidden></div>
+  <section class="kpis" id="kpis" aria-label="Summary"></section>
+  <section class="cols">
+    <div class="card"><h2>Open findings over time</h2><div id="trend"></div><div class="legend"><span><i style="background:var(--ink)"></i>open</span><span><i style="background:var(--aff)"></i>of which past SLA</span></div></div>
+    <div class="card"><h2>By team</h2><ul class="teams" id="teams"></ul><div class="facts" id="facts"></div></div>
+  </section>
+  <section class="card" id="rulesec" style="margin-bottom:14px" hidden><h2>Package rules (OSV advisories)</h2>
+    <p class="hint" style="margin:0 0 10px;color:var(--mute);font-size:13px">An advisory only becomes a finding once a person approves its rule. Approving a severity approves every pending package rule at that level and above: each one then flags every repository with an affected version installed (version match only, no reachability check).</p>
+    <div class="tbl" style="border:0"><table><thead><tr><th>Severity</th><th class="num">Pending</th><th class="num">Approved</th><th></th></tr></thead><tbody id="sevrows"></tbody></table></div>
+    <div id="rconfirm" class="banner" role="alertdialog" hidden></div><div class="acts" id="ractions"></div><ul class="act" id="rhist"></ul></section>
+  <section class="card" id="reposec" style="margin-bottom:14px" hidden><h2>Repositories</h2>
+    <div class="tbl" style="border:0"><table><thead><tr><th>Repository</th><th class="hide-sm">Team</th><th class="num">Open</th><th>Last scan</th><th></th></tr></thead><tbody id="repos"></tbody></table></div></section>
+  <section class="toolbar" aria-label="Filters">
+    <div class="seg" id="seg" role="group" aria-label="Status"></div>
+    <select id="team" aria-label="Team"></select>
+    <input id="q" type="search" placeholder="repo, CVE or title" aria-label="Search">
+    <select id="sev" aria-label="Severity"></select>
+    <select id="dep" aria-label="Dependencies"></select>
+    <select id="sort" aria-label="Sort">
+      <option value="due">Most urgent first</option><option value="age">Oldest first</option><option value="sev">Severity</option><option value="repo">Repo</option>
+    </select>
+    <span class="spacer"></span><span class="count" id="count" aria-live="polite"></span>
+  </section>
+  <div class="tbl"><table id="ftbl">
+    <thead><tr><th>Tier</th><th>Finding</th><th>Verdict</th><th>Status</th><th>Due</th><th class="hide-sm">Owner</th><th class="hide-sm">Age</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table><div id="empty" class="empty" hidden></div></div>
+  <section class="card" style="margin-top:14px"><h2>Recent activity</h2><ul class="act" id="act"></ul></section>
+  <footer><span>Verdicts come from deterministic probes over code, config and SBOMs; every one carries its evidence. A finding is fixed only when a later scan confirms it.</span><a href="https://github.com/javimosch/guet" target="_blank" rel="noopener noreferrer">guet on GitHub</a></footer>
+</div>
+<script>
+(function(){
+"use strict";
+var D=null,F={status:"open",team:"",q:"",sort:"due",sev:"",dep:""},OPEN={};
+var $=function(id){return document.getElementById(id)};
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function ymd(ts){return ts>0?new Date(ts*1000).toISOString().slice(0,10):""}
+function ago(sec){var h=Math.floor(sec/3600);if(h<1)return Math.max(1,Math.floor(sec/60))+" min ago";if(h<48)return h+" h ago";return Math.floor(h/24)+" d ago"}
+var STATUS=[["open","Open"],["breached","Breached"],["due_soon","Due soon"],["acked","Acked"],["accepted","Accepted"],["fixed","Fixed"],["all","All"]];
+var SEV={kev:0,critical:1,high:2,medium:3,moderate:3,low:4,"":3};
+var SEVS=[["KEV","KEV"],["critical","Critical"],["high","High"],["medium","Medium"],["low","Low"],["verify","Unverified (LIKELY)"]];
+// the tier shown in the Tier column, with GitHub/OSV's "moderate" read as "medium"
+function tierName(f){var n=tier(f)[0];return n==="moderate"?"medium":n}
+function tier(f){if(f.verdict==="LIKELY")return["verify","c-lik"];if(f.kev)return["KEV","c-aff"];var s=f.severity||"medium";return[s,s==="critical"||s==="high"?"c-aff":"c-grey"]}
+function sevRank(f){return f.verdict==="LIKELY"?5:f.kev?0:(SEV[f.severity||""]==null?3:SEV[f.severity||""])}
+function isOpen(f){return f.status==="open"||f.status==="acked"||f.status==="expired"}
+function dueSoon(f){return isOpen(f)&&!f.breached&&D&&f.due-D.generated_at<=(D.policy.warn||2)*86400}
+function matches(f){
+  var s=F.status;
+  if(s==="open"&&!isOpen(f))return false;
+  if(s==="breached"&&!(isOpen(f)&&f.breached))return false;
+  if(s==="due_soon"&&!dueSoon(f))return false;
+  if(s==="acked"&&f.status!=="acked")return false;
+  if(s==="accepted"&&f.status!=="accepted")return false;
+  if(s==="fixed"&&f.status!=="fixed")return false;
+  if(F.team&&f.team!==F.team)return false;
+  if(F.sev&&tierName(f)!==F.sev)return false;
+  if(F.dep==="prod"&&f.dev_only)return false;
+  if(F.dep==="dev"&&!f.dev_only)return false;
+  if(F.q){var h=(f.repo+" "+f.cve+" "+f.title+" "+f.owner+" "+f.team).toLowerCase();if(h.indexOf(F.q.toLowerCase())<0)return false}
+  return true}
+function cmp(a,b){
+  if(F.sort==="age")return a.first_seen-b.first_seen;
+  if(F.sort==="sev")return sevRank(a)-sevRank(b)||a.due-b.due;
+  if(F.sort==="repo")return a.repo<b.repo?-1:a.repo>b.repo?1:a.cve<b.cve?-1:1;
+  return a.due-b.due||sevRank(a)-sevRank(b)}
+function statusChip(f){
+  var m={open:["open","c-grey"],acked:["acked","c-lik"],accepted:["accepted","c-acc"],expired:["acceptance expired","c-aff"],fixed:["fixed","c-ok"]}[f.status]||[f.status,"c-grey"];
+  return'<span class="chip '+m[1]+'">'+esc(m[0])+'</span>'}
+function dueCell(f){
+  if(f.status==="fixed")return'<span class="due">fixed '+esc(ymd(f.fixed_at))+'</span>';
+  if(f.status==="accepted")return'<span class="due">until '+esc(ymd(f.until))+'</span>';
+  var d=Math.round((f.due-D.generated_at)/86400);
+  if(f.breached)return'<span class="due late">'+f.days_over+' d overdue</span>';
+  return'<span class="due'+(dueSoon(f)?" soon":"")+'">'+(d<=0?"today":"in "+d+" d")+'</span>'}
+function kpiTiles(){
+  var k=D.kpis,t=[
+    ["open","Open",k.open,k.open>0?"":"good"],["breached","Past SLA",k.breached,k.breached>0?"hot":"good"],["due_soon","Due soon",k.due_soon,""],
+    ["acked","Acked",k.acked,""],["accepted","Risk accepted",k.accepted,""],["fixed","Fixed (30 d)",k.fixed_30d,"good"]];
+  $("kpis").innerHTML=t.map(function(x){return'<button class="kpi '+x[3]+'" data-s="'+x[0]+'" aria-pressed="'+(F.status===x[0])+'"><b>'+x[2]+'</b><span>'+x[1]+""+'</span></button>'}).join("")+
+    '<div class="kpi" style="cursor:default"><b>'+k.pending_rules+'</b><span>Rules needed</span></div>'}
+function trendSvg(){
+  var h=D.trend||[];
+  if(h.length<2){$("trend").innerHTML='<div class="empty" style="padding:26px 0">The trend appears after the second sweep.</div>';return}
+  var W=640,H=150,p=26,max=1;h.forEach(function(x){if(x.open>max)max=x.open});
+  var x0=h[0].ts,x1=h[h.length-1].ts,span=Math.max(1,x1-x0);
+  function X(t){return p+(W-2*p)*(t-x0)/span}function Y(v){return H-18-(H-34)*v/max}
+  var line=h.map(function(x,i){return(i?"L":"M")+X(x.ts).toFixed(1)+" "+Y(x.open).toFixed(1)}).join(" ");
+  var area=h.map(function(x,i){return(i?"L":"M")+X(x.ts).toFixed(1)+" "+Y(x.breached).toFixed(1)}).join(" ")+" L"+X(x1).toFixed(1)+" "+Y(0)+" L"+X(x0).toFixed(1)+" "+Y(0)+" Z";
+  var s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Open findings over time, from '+esc(ymd(x0))+' to '+esc(ymd(x1))+', latest '+h[h.length-1].open+'">';
+  s+='<line x1="'+p+'" x2="'+(W-p)+'" y1="'+Y(0)+'" y2="'+Y(0)+'" stroke="var(--line)"/>';
+  s+='<text x="'+p+'" y="'+(H-3)+'" font-size="11" fill="var(--mute)" font-family="var(--mono)">'+esc(ymd(x0))+'</text><text x="'+(W-p)+'" y="'+(H-3)+'" font-size="11" fill="var(--mute)" font-family="var(--mono)" text-anchor="end">'+esc(ymd(x1))+'</text>';
+  s+='<text x="'+p+'" y="12" font-size="11" fill="var(--mute)" font-family="var(--mono)">max '+max+'</text>';
+  s+='<path d="'+area+'" fill="var(--aff)" opacity=".28"/><path d="'+line+'" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round"/>';
+  var l=h[h.length-1];s+='<circle cx="'+X(l.ts).toFixed(1)+'" cy="'+Y(l.open).toFixed(1)+'" r="3.5" fill="var(--ink)"/>';
+  $("trend").innerHTML=s+'</svg>'}
+function teamList(){
+  var t=D.teams||[],max=1;t.forEach(function(x){if(x.open>max)max=x.open});
+  $("teams").innerHTML=t.length?t.map(function(x){var w=100*x.open/max,b=x.open?100*x.breached/x.open:0;
+    return'<li><button data-t="'+esc(x.team)+'" title="Filter to '+esc(x.team||"unassigned")+'">'+esc(x.team||"unassigned")+'</button><div class="bar" aria-hidden="true"><div class="bar" style="width:'+w+'%;background:var(--grey)"><i style="width:'+b+'%;background:var(--aff)"></i><i style="width:'+(100-b)+'%;background:var(--ink);opacity:.55"></i></div></div><small>'+x.open+' open'+(x.breached?" · "+x.breached+" late":"")+'</small></li>'}).join(""):'<li style="display:block;color:var(--mute)">No findings.</li>'}
+function facts(){
+  var k=D.kpis;
+  $("facts").innerHTML='<span>Mean time to fix <b>'+(k.mttr_days?k.mttr_days+" d":"—")+'</b></span><span>Oldest open <b>'+(k.open?k.oldest_open_days+" d":"—")+'</b></span><span>Repos tracked <b>'+k.repos+'</b></span><span>SLA (days) <b>KEV '+D.policy.kev+' · crit '+D.policy.critical+' · high '+D.policy.high+' · med '+D.policy.medium+' · verify '+D.policy.likely+'</b></span>'}
+function controls(){
+  $("seg").innerHTML=STATUS.map(function(s){return'<button data-s="'+s[0]+'" aria-pressed="'+(F.status===s[0])+'">'+s[1]+'</button>'}).join("");
+  var teams=[""].concat((D.teams||[]).map(function(x){return x.team}).filter(function(x,i,a){return a.indexOf(x)===i&&x!==""}));
+  $("team").innerHTML=teams.map(function(t){return'<option value="'+esc(t)+'"'+(F.team===t?" selected":"")+'>'+(t?esc(t):"All teams")+'</option>'}).join("");
+  var keepD=F.dep;F.dep="";var bd=D.findings.filter(matches);F.dep=keepD;
+  var nprod=bd.filter(function(f){return !f.dev_only}).length,ndev=bd.length-nprod;
+  $("dep").innerHTML='<option value=""'+(F.dep===""?" selected":"")+'>All dependencies ('+bd.length+')</option><option value="prod"'+(F.dep==="prod"?" selected":"")+'>Production only ('+nprod+')</option><option value="dev"'+(F.dep==="dev"?" selected":"")+(ndev?"":" disabled")+'>Development only ('+ndev+')</option>';
+  var keep=F.sev;F.sev="";var base=D.findings.filter(matches);F.sev=keep;
+  var cnt={};base.forEach(function(f){var n=tierName(f);cnt[n]=(cnt[n]||0)+1});
+  $("sev").innerHTML='<option value="">All severities ('+base.length+')</option>'+SEVS.map(function(x){return'<option value="'+x[0]+'"'+(F.sev===x[0]?" selected":"")+(cnt[x[0]]?"":" disabled")+'>'+x[1]+' ('+(cnt[x[0]]||0)+')</option>'}).join("");
+  $("sort").value=F.sort;$("q").value=F.q;tips()}
+
+// Tooltips: one dictionary, applied after every render. Native title works inside the sandboxed iframe; the test fails on any control without one.
+var TIPS_SEL=[
+ ["#docsbtn","Open the guet documentation (verdicts, scanning, approvals, FAQ) in a new tab."],
+ ["#q","Filter the table by repository, CVE id, title, owner or team."],
+ ["#team","Show only the findings owned by one team."],
+ ["#sev","Filter by tier: KEV (known exploited), critical, high, medium, low, or Unverified (LIKELY: guet could not confirm the exposure). Counts follow the other filters."],
+ ["#dep","Production = the affected version is installed in production. Development only = it is only a dev/test dependency (exposed only if those are deployed). Counts follow the other filters."],
+ ["#sort","Order of the table: closest SLA deadline, oldest, highest severity, or by repository."],
+ ["#seg [data-s=open]","Findings not fixed and not risk-accepted."],
+ ["#seg [data-s=breached]","Open findings past their SLA deadline."],
+ ["#seg [data-s=due_soon]","Open findings whose SLA deadline is close (inside the warning window)."],
+ ["#seg [data-s=acked]","Findings someone acknowledged (taken on, optional ETA). The SLA clock keeps running."],
+ ["#seg [data-s=accepted]","Findings whose risk a person accepted until a set date."],
+ ["#seg [data-s=fixed]","Findings a later scan confirmed fixed."],
+ ["#seg [data-s=all]","Every finding, whatever its status."],
+ ["#kpis [data-s=open]","Findings not fixed and not risk-accepted. Click to filter the table."],
+ ["#kpis [data-s=breached]","Open findings past the SLA deadline for their severity. Click to filter the table."],
+ ["#kpis [data-s=due_soon]","Open findings whose SLA deadline is close (inside the warning window). Click to filter."],
+ ["#kpis [data-s=acked]","Findings someone acknowledged (taken on, optional ETA). The SLA clock keeps running. Click to filter."],
+ ["#kpis [data-s=accepted]","Findings whose risk a person accepted until a set date; they come back as 'acceptance expired' afterwards. Click to filter."],
+ ["#kpis [data-s=fixed]","Findings a later scan confirmed fixed in the last 30 days. Click to filter."],
+ ["#kpis .kpi:not([data-s])","Advisories with no approved rule yet. guet only judges a CVE that has a built-in or approved rule: approve rules in Package rules to turn advisories into findings. This is not a count of vulnerabilities in your code."],
+ ["#facts span:nth-child(1)","Mean time to fix: average days from first seen to a scan confirming the fix."],
+ ["#facts span:nth-child(2)","Age of the oldest finding still open."],
+ ["#facts span:nth-child(3)","Repositories in the scan manifest."],
+ ["#facts span:nth-child(4)","The SLA policy: days allowed to fix, by severity (KEV = known exploited)."],
+ ["#trend","Open findings after each sweep; the shaded part is how many were past their SLA."],
+ ["#reposec th:nth-child(1)","Repository in the scan manifest."],["#reposec th:nth-child(2)","Team that owns it."],["#reposec th:nth-child(3)","Open findings in this repository."],["#reposec th:nth-child(4)","When it was last scanned and by whom (a signed-in user, or cron)."],
+ ["#rulesec th:nth-child(1)","Advisory severity as reported by OSV."],["#rulesec th:nth-child(2)","Advisories at this severity with no rule yet: they are not evaluated."],["#rulesec th:nth-child(3)","Advisories at this severity whose rule decides verdicts."],
+ ["[data-rule^=approve]","Approve every pending package rule at this severity and above. Each becomes a finding for every repository with an affected version installed (version match only, no reachability check). You confirm first and your name is recorded."],
+ ["[data-rule=\"revoke:last\"]","Undo the last approval batch: its rules are removed and those advisories go back to pending."],
+ ["[data-rule-ok]","Confirm and send the request."],["[data-rule-no]","Cancel, nothing is changed."],
+ ["#ftbl thead th:nth-child(1)","How serious: KEV (known exploited), critical, high, medium, low. 'verify' = LIKELY, not confirmed."],
+ ["#ftbl thead th:nth-child(2)","Repository, CVE id and title. Click a row for the details."],
+ ["#ftbl thead th:nth-child(3)","AFFECTED: version in range and every exploit condition confirmed. LIKELY: in range but something could not be verified (never treated as safe)."],
+ ["#ftbl thead th:nth-child(4)","Open, acked, accepted, acceptance expired or fixed. A finding is fixed only when a later scan confirms it."],
+ ["#ftbl thead th:nth-child(5)","SLA deadline, or the date the acceptance ends, or the fix date."],
+ ["#ftbl thead th:nth-child(6)","Who owns the repository."],["#ftbl thead th:nth-child(7)","Days since guet first saw this finding."],
+ ["[data-copy]","Copy a self-contained trace (CVE link, title, evidence) to paste into Claude, Codex or Devin."],
+ ["[data-copyticket]","Copy a ready-to-file ticket (title and body that quote the CVE id) for Redmine or GitLab."],
+ ["[data-scan]","Run a read-only scan of this repository now. The result appears in the 'last scan result' widget below."],
+ ["td.f > button","Show or hide the details of this finding: why, dates, decision, actions."],
+ ["a.btn","Opens in a new tab."],
+ ["details.trc > summary","Show or hide the text."],
+ ["[data-dec-v=ack]","Acknowledge: record that someone is on it, with an optional expected fix date. The SLA clock keeps running."],
+ ["[data-dec-v=accept]","Accept the risk until a date you choose (a reason is required, 365 days at most). It reappears as 'acceptance expired' afterwards. Your name is recorded."],
+ ["[data-dec-v=reopen]","Reopen: clear the acknowledgement or acceptance and put the finding back to open."],
+ ["[data-dec-ok]","Confirm and record the decision with your name."],["[data-dec-no]","Cancel, nothing is recorded."],
+ [".dform input, .dform textarea, .dform select","Part of the decision form."]
+];
+var TIPS_CHIP={KEV:"Known exploited vulnerability (CISA KEV): fix first.",critical:"Critical severity.",high:"High severity.",medium:"Medium severity.",low:"Low severity.",moderate:"Medium severity.",verify:"LIKELY: in the affected range, but guet could not verify every condition. Never treated as safe.",AFFECTED:"In the affected range and every exploit condition confirmed.",LIKELY:"In the affected range, but guet could not verify every condition. Never treated as safe.",open:"Not fixed and not risk-accepted.",acked:"Someone acknowledged it. The SLA clock keeps running.","acceptance expired":"The accepted-risk date passed: the finding is open again.",accepted:"A person accepted this risk until a set date.",fixed:"A later scan confirmed it is fixed.",untracked:"No GitLab issue/MR or Redmine ticket mentions this CVE.",dev:"Only a development dependency is affected."};
+function tips(){
+  TIPS_SEL.forEach(function(x){var n;try{n=document.querySelectorAll(x[0])}catch(e){return}for(var i=0;i<n.length;i++)if(!n[i].getAttribute("title"))n[i].setAttribute("title",x[1])});
+  var c=document.querySelectorAll(".chip");
+  for(var j=0;j<c.length;j++){if(c[j].getAttribute("title"))continue;var t=c[j].textContent.replace(/^\s+|\s+$/g,""),k=TIPS_CHIP[t]||(/^tracked/.test(t)?"Tickets mention this CVE.":/^dev/.test(t)?TIPS_CHIP.dev:"");if(k)c[j].setAttribute("title",k)}}
+function safeUrl(u){return /^https:\/\/[^\s"'<>]+$/.test(u||"")?u:""}
+var FRAMED=false;try{FRAMED=window.parent!==window}catch(e){FRAMED=true}
+var DONE=/^(closed|merged|locked|ferm|résolu|resolu|rejet|termin|livr|clos|done|resolved|rejected)/;
+function lopen(l){return !DONE.test(String(l.state||"").toLowerCase())}
+function srcName(l){return l.kind==="redmine"?"Redmine":l.kind==="mr"?"GitLab MR":"GitLab issue"}
+function trackBadge(f){
+  if(!D.links_at)return"";
+  var n=(f.links||[]).length;
+  return n?' <span class="chip c-trk" title="tickets mention this CVE">tracked · '+n+'</span>':' <span class="chip c-untrk" title="no GitLab issue/MR or Redmine ticket mentions this CVE">untracked</span>'}
+function tickets(f){
+  if(!D.links_at)return"";
+  var L=f.links||[];
+  var h='<div class="tix"><h3>Related tickets <span style="text-transform:none;letter-spacing:0">(found by CVE id in their text; confirm they concern this repository)</span></h3>';
+  if(!L.length)return h+'<div class="t">No ticket mentions '+esc(f.cve)+' ('+esc((D.links_src||[]).join(", ")||"no source")+'): nobody seems to be tracking this.</div></div>';
+  h+='<ul>'+L.map(function(l){
+    var chip='<span class="chip '+(lopen(l)?"c-lik":"c-grey")+(l.same_repo?" same":"")+'">'+esc(srcName(l))+" "+esc(l.ref)+" · "+esc(l.state||"?")+'</span>';
+    var a=safeUrl(l.url)?'<a class="chip '+(lopen(l)?"c-lik":"c-grey")+(l.same_repo?" same":"")+'" href="'+esc(l.url)+'" target="_blank" rel="noopener noreferrer">'+esc(srcName(l))+" "+esc(l.ref)+" · "+esc(l.state||"?")+' ↗</a>':chip;
+    return'<li>'+a+'<span class="t">'+esc(l.title)+'</span><span class="p">'+esc(l.project||"")+(l.same_repo?" · this repository":"")+'</span></li>'}).join("")+'</ul></div>';
+  return h}
+// the trace that is copied: the scan's trace plus the tickets known when the page was built (so the coding agent does not duplicate work)
+function traceFor(f){
+  var t=f.trace||"";if(!t||!D.links_at)return t;
+  var L=f.links||[],r="\n## Related tickets (found by CVE id in their text; confirm they concern this repository)\n";
+  r+=L.length?L.map(function(l){return"- "+srcName(l)+" "+l.ref+" ("+(l.state||"?")+(l.project?", "+l.project:"")+"): "+l.title+(safeUrl(l.url)?"  "+l.url:"")}).join("\n")+"\n":"- none found in "+((D.links_src||[]).join(", ")||"the configured sources")+": nobody seems to be tracking this yet\n";
+  var i=t.indexOf("\n## Task");return i<0?t+r:t.slice(0,i)+r+t.slice(i)}
+// a ticket to create for a finding nobody tracks: it quotes the CVE id, so the next sweep finds it and the finding becomes "tracked"
+function ticketDraft(f){
+  var ev="",t=f.trace||"",a=t.indexOf("## Evidence"),b=t.indexOf("\n## ",a+5);
+  if(a>=0)ev=t.slice(a+11,b<0?t.length:b).replace(/^\s+|\s+$/g,"");
+  var title="["+f.repo+"] Sécurité : "+f.cve+" – "+(f.title||"");
+  var body="Contexte\n- Vulnérabilité : "+f.cve+(f.title?" – "+f.title:"")+(safeUrl(f.cve_url)?"\n- Fiche : "+f.cve_url:"")+"\n- Dépôt : "+f.repo+(safeUrl(f.repo_url)?" ("+f.repo_url+")":"")+"\n- Verdict guet : "+f.verdict+" – "+(f.why||"")+"\n"+(ev?"\nÉléments relevés dans le dépôt\n"+ev+"\n":"")+"\nÀ faire\n- Confirmer si le dépôt est réellement exposé (le verdict n'est pas toujours certain).\n- Corriger (mise à jour ou contournement) puis relancer un scan : guet ne marque le point corrigé qu'après un scan qui le confirme.\n\nRéférence à conserver dans le ticket : "+f.cve+" (permet à guet de relier ce ticket à la vulnérabilité).";
+  return{title:title,body:body,text:title+"\n\n"+body}}
+
+function b64u(t){return btoa(unescape(encodeURIComponent(t))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
+function inDays(n){return new Date(Date.now()+n*864e5).toISOString().slice(0,10)}
+function decButtons(f){
+  var id=esc(f.repo+"|"+f.cve),h='<div class="acts">';
+  if(f.status!=="accepted")h+='<button class="btn" type="button" data-dec-v="ack" data-dec="'+id+'">'+(f.status==="acked"?"Update acknowledgement":"Acknowledge")+'</button>';
+  h+='<button class="btn" type="button" data-dec-v="accept" data-dec="'+id+'">'+(f.status==="accepted"?"Renew acceptance":"Accept risk")+'</button>';
+  if(f.status==="acked"||f.status==="accepted"||f.status==="expired")h+='<button class="btn" type="button" data-dec-v="reopen" data-dec="'+id+'">Reopen</button>';
+  return h+'</div><div class="dform" data-form="'+id+'" hidden></div>'}
+function decForm(f,v){
+  var h="";
+  if(v==="ack")h='<label>Expected fix date (optional)<input type="date" data-f="eta" min="'+inDays(0)+'"></label><label>Note (optional)<input type="text" data-f="reason" maxlength="200" placeholder="who is on it, ticket, plan"></label>';
+  else if(v==="accept"){
+    var strong=f.verdict==="AFFECTED"||f.kev;
+    h=(strong?'<div class="warn">'+(f.kev?"This is a known exploited vulnerability. ":"")+(f.verdict==="AFFECTED"?"guet confirmed this repository is exposed. ":"")+'Accepting means the organisation takes this risk.</div>':'')+
+      '<label>Why is this acceptable? (required)<textarea data-f="reason" maxlength="300" placeholder="e.g. not exposed to the internet, fix planned in the next release, compensating control"></textarea></label>'+
+      '<label>Accepted until<select data-f="until">'+[30,90,180,365].map(function(n){return'<option value="'+inDays(n)+'"'+(n===90?" selected":"")+'>'+n+' days ('+inDays(n)+')</option>'}).join("")+'</select></label>'+
+      (strong?'<label class="row2" style="display:flex"><input type="checkbox" data-f="sure"> I understand and take responsibility</label>':"");
+  }else h='<div>Reopen this finding: the acknowledgement or acceptance is cleared and the finding is open again.</div>';
+  return h+'<div class="err" data-err hidden></div><div class="row2"><button class="btn pri" type="button" data-dec-ok="'+v+'">Confirm</button><button class="btn" type="button" data-dec-no="1">Cancel</button></div>'}
+function decSend(box,f,v){
+  var val=function(k){var e=box.querySelector('[data-f='+k+']');return e?e.value:""},err=box.querySelector("[data-err]");
+  var reason=val("reason").replace(/^\s+|\s+$/g,"");
+  var bad=v==="accept"&&reason.length<10?"Give a reason (at least 10 characters).":v==="accept"&&box.querySelector('[data-f=sure]')&&!box.querySelector('[data-f=sure]').checked?"Tick the box to confirm you take this risk.":"";
+  if(bad){err.hidden=false;err.textContent=bad;return}
+  var pl={a:v,r:f.repo,c:f.cve,x:reason,u:v==="accept"?val("until"):"",e:v==="ack"?val("eta"):""};
+  try{parent.postMessage({type:"ma:widget-action",name:"triage",value:b64u(JSON.stringify(pl))},"*");box.innerHTML='<div>Requested. The findings page refreshes in a few seconds and the Decisions widget below records it with your name.</div>'}catch(x){err.hidden=false;err.textContent="Could not send the request."}}
+function actions(f,i){
+  var h='<div class="acts">';
+  if(safeUrl(f.repo_url))h+='<a class="btn" href="'+esc(f.repo_url)+'" target="_blank" rel="noopener noreferrer">Open repository ↗</a>';
+  if(safeUrl(f.cve_url))h+='<a class="btn" href="'+esc(f.cve_url)+'" target="_blank" rel="noopener noreferrer">'+esc(f.cve)+' ↗</a>';
+  if(f.trace)h+='<button class="btn pri" type="button" data-copy="'+esc(f.repo+"|"+f.cve)+'">Copy trace</button>';
+  if(FRAMED)h+='<button class="btn" type="button" data-scan="'+esc(f.repo)+'">Scan '+esc(f.repo)+' now</button>';
+  h+='</div>';
+  if(FRAMED&&f.status!=="fixed")h+=decButtons(f);
+  h+=tickets(f);
+  if(D.links_at&&!(f.links||[]).length&&f.status!=="fixed"){var d=ticketDraft(f);h+='<div class="acts"><button class="btn" type="button" data-copyticket="'+esc(f.repo+"|"+f.cve)+'">Copy suggested ticket</button><span class="p" style="align-self:center;color:var(--mute);font-size:12px">nobody tracks this CVE: title + body that quote its id, for Redmine or GitLab</span></div><details class="trc tkt"><summary>Preview the suggested ticket</summary><pre>'+esc(d.text)+'</pre></details>'}
+  if(f.trace)h+='<details class="trc"><summary>Trace to paste into Claude / Codex / Devin</summary><pre>'+esc(traceFor(f))+'</pre></details>';
+  return h}
+function copyText(t,btn){
+  var label=btn.textContent;
+  function done(ok){btn.textContent=ok?"Copied ✓":"Copy failed";setTimeout(function(){btn.textContent=label},1800)}
+  function fb(){var a=document.createElement("textarea");a.value=t;a.style.cssText="position:fixed;opacity:0";document.body.appendChild(a);a.select();var ok=false;try{ok=document.execCommand("copy")}catch(e){}a.remove();done(ok)}
+  try{navigator.clipboard.writeText(t).then(function(){done(true)},fb)}catch(e){fb()}}
+function findingById(id){for(var i=0;i<D.findings.length;i++){if(D.findings[i].repo+"|"+D.findings[i].cve===id)return D.findings[i]}return null}
+function ruleCard(){
+  var P=D.pkg_rules||[],tot=0;P.forEach(function(r){tot+=r.pending+r.approved});
+  $("rulesec").hidden=!tot;if(!tot)return;
+  var above=0,acc={};
+  P.forEach(function(r){above+=r.pending;acc[r.severity]=above});
+  $("sevrows").innerHTML=P.map(function(r){
+    var btn=r.pending&&FRAMED?'<button class="btn" type="button" data-rule="approve:'+esc(r.severity)+'" data-n="'+acc[r.severity]+'">Approve '+(r.severity==="critical"?"critical":esc(r.severity)+" and above")+' ('+acc[r.severity]+')</button>':"";
+    return'<tr><td><span class="chip '+(r.severity==="critical"||r.severity==="high"?"c-aff":"c-grey")+'">'+esc(r.severity)+'</span></td><td class="num">'+r.pending+'</td><td class="num">'+r.approved+'</td><td style="text-align:right">'+btn+'</td></tr>'}).join("");
+  var A=D.approvals||[],last=A.length?A[A.length-1]:null,undone={};A.forEach(function(x){if(x.action==="revoke")undone[x.ref]=1});
+  var canUndo=false;for(var i=A.length-1;i>=0;i--){if(A[i].action==="approve"&&A[i].count>0&&!undone[A[i].ts]){canUndo=true;break}}
+  $("ractions").innerHTML=(canUndo&&FRAMED?'<button class="btn" type="button" data-rule="revoke:last">Undo the last approval batch</button>':"")+(FRAMED?"":'<span class="p" style="color:var(--mute);font-size:12px">Approve on the host: guet rules approve-package --min-severity critical --by NAME</span>');
+  $("rhist").innerHTML=A.length?A.slice().reverse().map(function(x){return'<li><time datetime="'+esc(ymd(x.ts))+'">'+esc(ymd(x.ts).slice(5))+'</time><span>'+esc(x.by)+(x.action==="revoke"?" undid a batch: "+x.count+" rules removed":" approved "+x.count+" rules ("+esc(x.min_severity)+" and above)")+'</span></li>'}).join(""):'<li style="display:block;color:var(--mute)">Nothing approved yet.</li>'}
+function repoTable(){
+  var rs=D.repos||[];$("reposec").hidden=!rs.length;
+  $("repos").innerHTML=rs.map(function(r){
+    var nm=safeUrl(r.url)?'<a href="'+esc(r.url)+'" target="_blank" rel="noopener noreferrer"><b>'+esc(r.name)+'</b> ↗</a>':'<b>'+esc(r.name)+'</b>';
+    var last=r.last_ts?ago(Math.max(0,Math.floor(Date.now()/1000)-r.last_ts))+(r.last_by?" · "+esc(r.last_by):r.last_trigger?" · "+esc(r.last_trigger):""):"never";
+    return'<tr><td class="f">'+nm+'</td><td class="hide-sm">'+esc(r.team||"—")+'</td><td class="num">'+r.open+'</td><td>'+last+'</td><td style="text-align:right">'+(FRAMED?'<button class="btn" type="button" data-scan="'+esc(r.name)+'">Scan now</button>':"")+'</td></tr>'}).join("")}
+function table(){
+  var list=D.findings.filter(matches).sort(cmp);
+  $("count").textContent=list.length+" of "+D.findings.length+" findings";
+  $("rows").innerHTML=list.map(function(f,i){
+    var id=f.repo+"|"+f.cve,t=tier(f),open=OPEN[id];
+    var row='<tr class="row" data-id="'+esc(id)+'"><td><span class="chip '+t[1]+'">'+esc(t[0])+'</span></td>'+
+      '<td class="f"><button style="all:unset;cursor:pointer" aria-expanded="'+(!!open)+'" aria-controls="d'+i+'"><b>'+esc(f.repo)+'</b><span class="cve">'+esc(f.cve)+'</span></button><span class="ttl">'+esc(f.title)+'</span>'+(f.dev_only?' <span class="chip c-grey" title="only a development dependency is affected">dev only</span>':"")+trackBadge(f)+'</td>'+
+      '<td><span class="chip '+(f.verdict==="AFFECTED"?"c-aff":"c-lik")+'">'+esc(f.verdict)+'</span></td><td>'+statusChip(f)+'</td><td>'+dueCell(f)+'</td>'+
+      '<td class="hide-sm">'+esc(f.owner||f.team||"—")+'</td><td class="hide-sm num">'+Math.max(0,Math.floor((D.generated_at-f.first_seen)/86400))+' d</td></tr>';
+    if(open){row+='<tr class="det" id="d'+i+'"><td></td><td colspan="6"><dl><dt>Why</dt><dd>'+esc(f.why||"—")+'</dd><dt>First seen</dt><dd>'+esc(ymd(f.first_seen))+(f.reopened?" (reopened "+f.reopened+"×)":"")+'</dd><dt>Due</dt><dd>'+esc(ymd(f.due))+'</dd>'+
+      (f.epss?'<dt>EPSS</dt><dd>'+esc(f.epss)+'</dd>':"")+(f.by?'<dt>Decision</dt><dd>'+esc(f.status)+' by '+esc(f.by)+(f.note?" — "+esc(f.note):"")+(f.eta?" (eta "+esc(ymd(f.eta))+")":"")+'</dd>':"")+'</dl>'+actions(f,i)+'</td></tr>'}
+    return row}).join("");
+  var e=$("empty");
+  if(!list.length){e.hidden=false;e.innerHTML=D.findings.length===0?'<b>No findings recorded yet</b>The ledger is empty: either nothing is affected, or the first sweep has not run.':F.status==="open"&&!F.q&&!F.team?'<b>Nothing open</b>Every finding is fixed, accepted or not applicable.':'<b>No finding matches these filters</b>Try “All” or clear the search.'}else e.hidden=true;tips()}
+function activity(){
+  var a=D.activity||[];
+  $("act").innerHTML=a.length?a.map(function(x){return'<li><time datetime="'+esc(ymd(x.ts))+'">'+esc(ymd(x.ts).slice(5))+'</time><span>'+esc(x.text)+'</span></li>'}).join(""):'<li style="display:block;color:var(--mute)">No activity yet.</li>'}
+function header(){
+  $("title").textContent=D.title||"Findings";
+  var age=Math.floor(Date.now()/1000)-D.generated_at;
+  $("updated").textContent="updated "+new Date(D.generated_at*1000).toISOString().replace("T"," ").slice(0,16)+" UTC · "+ago(Math.max(0,age));
+  $("demo").hidden=!D.demo;$("docsbtn").hidden=!FRAMED;
+  var st=$("stale");if(age>26*3600&&!D.demo){st.hidden=false;st.textContent="This data is "+ago(age).replace(" ago","")+" old. The sweep runs every 12 hours, so it may be failing — check the guet-sweeper run history."}else st.hidden=true;
+  document.title="guet — "+(D.title||"findings")+(D.kpis.breached?" ("+D.kpis.breached+" past SLA)":"")}
+function paint(d){
+  if(!d||!d.findings||!d.kpis)return;
+  D=d;header();kpiTiles();trendSvg();teamList();facts();controls();ruleCard();repoTable();table();activity();save();tips()}
+function save(){try{var h="#s="+encodeURIComponent(F.status)+"&t="+encodeURIComponent(F.team)+"&q="+encodeURIComponent(F.q)+"&o="+F.sort+"&v="+encodeURIComponent(F.sev)+"&d="+encodeURIComponent(F.dep);history.replaceState(null,"",h)}catch(e){}}
+function load(){try{(location.hash||"").slice(1).split("&").forEach(function(kv){var p=kv.split("="),v=decodeURIComponent(p[1]||"");if(p[0]==="s"&&v)F.status=v;if(p[0]==="t")F.team=v;if(p[0]==="q")F.q=v;if(p[0]==="o"&&v)F.sort=v;if(p[0]==="v")F.sev=v;if(p[0]==="d"&&(v==="prod"||v==="dev"))F.dep=v})}catch(e){}}
+document.addEventListener("click",function(e){
+  var cp=e.target.closest("[data-copy]");if(cp){var ff=findingById(cp.getAttribute("data-copy"));if(ff&&ff.trace)copyText(traceFor(ff),cp);return}
+  var ct=e.target.closest("[data-copyticket]");if(ct){var fg=findingById(ct.getAttribute("data-copyticket"));if(fg)copyText(ticketDraft(fg).text,ct);return}
+  if(e.target.closest("#docsbtn")){try{parent.postMessage({type:"ma:widget-action",name:"docs",value:"open"},"*")}catch(x){}return}
+  var rb=e.target.closest("[data-rule]");if(rb){var v=rb.getAttribute("data-rule"),n=rb.getAttribute("data-n"),bx=$("rconfirm");
+    bx.hidden=false;bx.setAttribute("data-v",v);
+    bx.innerHTML=(v==="revoke:last"?"Undo the last approval batch? Its rules are removed and those advisories go back to pending.":"Approve "+esc(n)+" package rule(s) at "+esc(v.split(":")[1])+" and above? Each one becomes a finding for every repository with an affected version installed. Your name is recorded.")+' <button class="btn pri" type="button" data-rule-ok="1">Confirm</button> <button class="btn" type="button" data-rule-no="1">Cancel</button>';return}
+  if(e.target.closest("[data-rule-no]")){$("rconfirm").hidden=true;return}
+  if(e.target.closest("[data-rule-ok]")){var bx2=$("rconfirm"),vv=bx2.getAttribute("data-v");try{parent.postMessage({type:"ma:widget-action",name:"rules",value:vv},"*");bx2.textContent="Requested: the Package rules widget below shows the result."}catch(x){}return}
+  var sc=e.target.closest("[data-scan]");if(sc){try{parent.postMessage({type:"ma:widget-action",name:"scan",value:sc.getAttribute("data-scan")},"*");sc.textContent="Scan requested ↓"}catch(x){}return}
+  var db=e.target.closest("[data-dec-v]");if(db){var fd=findingById(db.getAttribute("data-dec")),bx3=db.closest("td").querySelector('[data-form="'+db.getAttribute("data-dec").replace(/"/g,'\\"')+'"]');if(fd&&bx3){bx3.hidden=false;bx3.setAttribute("data-v",db.getAttribute("data-dec-v"));bx3.innerHTML=decForm(fd,db.getAttribute("data-dec-v"));tips()}return}
+  var dn=e.target.closest("[data-dec-no]");if(dn){var b4=dn.closest(".dform");b4.hidden=true;b4.innerHTML="";return}
+  var dk=e.target.closest("[data-dec-ok]");if(dk){var b5=dk.closest(".dform"),f5=findingById(b5.getAttribute("data-form"));if(f5)decSend(b5,f5,dk.getAttribute("data-dec-ok"));return}
+  if(e.target.closest("a,details,.acts,.dform"))return;
+  var b=e.target.closest("[data-s]");if(b){F.status=b.getAttribute("data-s");if(D){controls();kpiTiles();table();save()}return}
+  var t=e.target.closest("[data-t]");if(t){F.team=t.getAttribute("data-t");if(D){controls();table();save()}return}
+  var r=e.target.closest("tr.row");if(r){var id=r.getAttribute("data-id");OPEN[id]=!OPEN[id];table()}});
+$("team").addEventListener("change",function(){F.team=this.value;controls();table();save()});
+$("sev").addEventListener("change",function(){F.sev=this.value;controls();table();save()});
+$("dep").addEventListener("change",function(){F.dep=this.value;controls();table();save()});
+$("sort").addEventListener("change",function(){F.sort=this.value;table();save()});
+$("q").addEventListener("input",function(){F.q=this.value;table();save()});
+load();
+$("kpis").innerHTML='<div class="empty" style="grid-column:1/-1">Waiting for the first sweep…</div>';
+paint(window.HART_DATA);
+addEventListener("hart:data",function(e){paint(e.detail)});
+setInterval(function(){if(D)header()},60000);
+})();
+</script>
+</body>
+</html>

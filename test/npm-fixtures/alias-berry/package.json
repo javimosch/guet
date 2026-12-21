@@ -1,0 +1,9 @@
+{
+  "name": "yba",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@scoped-alias/lodash": "npm:lodash@4.17.20",
+    "mywrap": "npm:wrap-ansi@7.0.0"
+  }
+}

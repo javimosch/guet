@@ -1,0 +1,1114 @@
+// feeds.src — advisory feeds -> one normalized snapshot (feeds-dir/advisories.json). Offline-capable:
+// scan/pending only ever READ the snapshot; `feeds fetch` is the only networked command.
+type Adv struct {
+	cve        string
+	title      string
+	text       string
+	first_seen string
+	kev_added  string
+	epss       string
+	percentile string
+	published  string
+	severity   string
+	cvss       string
+	products   []string
+	sources    []string
+	fixed_in   []string
+	packages   []string
+	pkgs       []AdvPkg
+	kev        bool
+}
+
+type AdvPkg struct {
+	eco      string
+	name     string
+	affected string
+	fixed    string
+}
+
+type Snap struct {
+	fetched_at  int
+	kev_catalog string
+	errors      []string
+	advisories  []Adv
+}
+
+type KevItem struct {
+	cveID             string
+	vendorProject     string
+	product           string
+	vulnerabilityName string
+	dateAdded         string
+	shortDescription  string
+}
+
+type KevDoc struct {
+	catalogVersion  string
+	vulnerabilities []KevItem
+}
+
+type EpssRow struct {
+	cve        string
+	epss       string
+	percentile string
+}
+
+type EpssDoc struct {
+	data []EpssRow
+}
+
+type OsvDoc struct {
+	summary string
+	details string
+}
+
+type Pend struct {
+	cve   string
+	title string
+	text  string
+	kev   bool
+	epss  string
+	state string
+	severity string
+	published string
+	fixed_in  []string
+	products  []string
+	packages  []string
+	pkgs      []AdvPkg
+}
+
+func snap_path(dir) {
+	return dir + "/advisories.json"
+}
+
+func load_snap(dir) {
+	if dir == "" {
+		return Snap{fetched_at: 0, kev_catalog: "", errors: []string{}, advisories: []Adv{}}
+	}
+	d := read_file(snap_path(dir))
+	if d == "" || !json_valid(d) {
+		return Snap{fetched_at: 0, kev_catalog: "", errors: []string{}, advisories: []Adv{}}
+	}
+	return parse(d, Snap{})
+}
+
+func adv_index(s, id) {
+	for i, x := range s.advisories {
+		if x.cve == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func add_src(x, src) {
+	for _, s := range x.sources {
+		if s == src {
+			return x
+		}
+	}
+	x.sources = append(x.sources, src)
+	return x
+}
+
+func upsert(s, id, src) {
+	i := adv_index(s, id)
+	if i < 0 {
+		s.advisories = append(s.advisories, Adv{cve: id, first_seen: time_format_utc(now(), "%F"), products: []string{}, sources: []string{src}})
+		return s, len(s.advisories) - 1
+	}
+	s.advisories[i] = add_src(s.advisories[i], src)
+	return s, i
+}
+
+func url_opt(a, flag, envname, def) {
+	v := opt(a, flag)
+	if v == "" {
+		v = env(envname)
+	}
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+func product_match(it, terms) {
+	h := to_lower(it.vendorProject + " " + it.product)
+	for _, t := range terms {
+		if t != "" && contains(h, t) {
+			return true
+		}
+	}
+	return false
+}
+
+func want(list, name) {
+	return in_set(name, replace(list, ",", "|"))
+}
+
+func int_opt(a, flag, envname, def) {
+	v := url_opt(a, flag, envname, "")
+	if v == "" {
+		return def
+	}
+	return parse_int(v)
+}
+
+func feeds_fetch(a) {
+	dir := opt(a, "--feeds-dir")
+	if dir == "" {
+		dir = env("GUET_FEEDS_DIR")
+	}
+	if dir == "" {
+		usage("--feeds-dir (or GUET_FEEDS_DIR) is required")
+	}
+	mkdir(dir)
+	prods := opt(a, "--products")
+	if prods == "" {
+		prods = "php"
+	}
+	terms := split(to_lower(prods), ",")
+	// OSV answers for exact name+version pairs without a token; GitHub's advisory API is only a default when a token raises its 60/h anonymous limit
+	defsrc := "kev,epss,osv,phpnet,nvd,ospkg"
+	if secret("GUET_GITHUB_TOKEN") != "" {
+		defsrc = defsrc + ",ghsa"
+	}
+	srcs := url_opt(a, "--sources", "GUET_FEED_SOURCES", defsrc)
+	kev_url := url_opt(a, "--kev-url", "GUET_KEV_URL", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json")
+	epss_url := url_opt(a, "--epss-url", "GUET_EPSS_URL", "https://api.first.org/data/v1/epss")
+	osv_url := url_opt(a, "--osv-url", "GUET_OSV_URL", "https://api.osv.dev")
+	php_url := url_opt(a, "--phpnet-url", "GUET_PHPNET_URL", "https://www.php.net/ChangeLog-8.php")
+	nvd_url := url_opt(a, "--nvd-url", "GUET_NVD_URL", "https://services.nvd.nist.gov/rest/json/cves/2.0")
+	ghsa_url := url_opt(a, "--ghsa-url", "GUET_GHSA_URL", "https://api.github.com")
+	ws := url_opt(a, "--workspace", "GUET_WORKSPACE", "")
+	nvd_key := secret("GUET_NVD_KEY")
+	delay := int_opt(a, "--nvd-delay-ms", "GUET_NVD_DELAY_MS", 6500)
+	if nvd_key != "" && env("GUET_NVD_DELAY_MS") == "" {
+		delay = 700
+	}
+	s := load_snap(dir)
+	s.errors = []string{}
+	before := len(s.advisories)
+	tried := 0
+	okc := 0
+	if want(srcs, "kev") {
+		tried = tried + 1
+		st, body, err := http_get(kev_url)
+		if err != "" || st != 200 {
+			s.errors = append(s.errors, "kev: "+err+" status "+str(st))
+		} else if !json_valid(body) {
+			s.errors = append(s.errors, "kev: response is not JSON")
+		} else {
+			okc = okc + 1
+			doc := parse(body, KevDoc{})
+			s.kev_catalog = doc.catalogVersion
+			for _, it := range doc.vulnerabilities {
+				if !product_match(it, terms) {
+					continue
+				}
+				i := 0
+				s, i = upsert(s, it.cveID, "kev")
+				s.advisories[i].kev = true
+				s.advisories[i].kev_added = it.dateAdded
+				s.advisories[i].title = it.vulnerabilityName
+				if s.advisories[i].text == "" {
+					s.advisories[i].text = it.shortDescription
+				}
+				s.advisories[i].products = add_unique(s.advisories[i].products, it.vendorProject+" "+it.product)
+			}
+		}
+	}
+	if want(srcs, "phpnet") {
+		tried = tried + 1
+		e := ""
+		s, e = feeds_phpnet(s, php_url, int_opt(a, "--phpnet-days", "GUET_PHPNET_DAYS", 45))
+		if e != "" {
+			s.errors = append(s.errors, e)
+		} else {
+			okc = okc + 1
+		}
+	}
+	if want(srcs, "ghsa") && (ws != "" || opt(a, "--manifest") != "") {
+		for _, eco := range []string{"composer", "npm", "pypi", "go", "maven"} {
+			inst := installed(ws, eco, opt(a, "--manifest"))
+			if len(keys(inst)) > 0 {
+				tried = tried + 1
+				es := []string{}
+				s, es = feeds_ghsa(s, ghsa_url, secret("GUET_GITHUB_TOKEN"), eco, inst)
+				if len(es) > 0 {
+					for _, e := range es {
+						s.errors = append(s.errors, e)
+					}
+				} else {
+					okc = okc + 1
+				}
+			}
+		}
+	}
+	if want(srcs, "ospkg") && (ws != "" || opt(a, "--manifest") != "") {
+		for _, eco := range []string{"composer", "npm", "pypi", "go", "maven"} {
+			inst := installed(ws, eco, opt(a, "--manifest"))
+			if len(keys(inst)) > 0 {
+				tried = tried + 1
+				es := []string{}
+				mkdir(dir + "/osvpkg")
+				s, es = feeds_ospkg(s, osv_url, eco, inst, dir+"/osvpkg")
+				if len(es) > 0 {
+					for _, e := range es {
+						s.errors = append(s.errors, e)
+					}
+				} else {
+					okc = okc + 1
+				}
+			}
+		}
+	}
+	if want(srcs, "epss") {
+		ids := []string{}
+		for _, x := range s.advisories {
+			ids = append(ids, x.cve)
+		}
+		k := 0
+		for k < len(ids) {
+			end := k + 50
+			if end > len(ids) {
+				end = len(ids)
+			}
+			st2, b2, e2 := http_get(epss_url + "?cve=" + join(ids[k:end], ","))
+			if e2 != "" || st2 != 200 || !json_valid(b2) {
+				s.errors = append(s.errors, "epss: batch failed ("+e2+" status "+str(st2)+")")
+			} else {
+				for _, row := range parse(b2, EpssDoc{}).data {
+					j := adv_index(s, row.cve)
+					if j >= 0 {
+						s.advisories[j].epss = row.epss
+						s.advisories[j].percentile = row.percentile
+						s.advisories[j] = add_src(s.advisories[j], "epss")
+					}
+				}
+			}
+			k = end
+		}
+	}
+	if want(srcs, "nvd") {
+		es := []string{}
+		s, es = feeds_nvd(s, nvd_url, nvd_key, int_opt(a, "--nvd-max", "GUET_NVD_MAX", 8), int_opt(a, "--nvd-days", "GUET_NVD_DAYS", 7), delay)
+		for _, e := range es {
+			s.errors = append(s.errors, e)
+		}
+	}
+	if want(srcs, "osv") {
+		for i, x := range s.advisories {
+			if x.text != "" && x.title != "" {
+				continue
+			}
+			st3, b3, e3 := http_get(osv_url + "/v1/vulns/" + x.cve)
+			if e3 == "" && st3 == 200 && json_valid(b3) {
+				o := parse(b3, OsvDoc{})
+				if s.advisories[i].title == "" {
+					s.advisories[i].title = o.summary
+				}
+				if s.advisories[i].text == "" {
+					s.advisories[i].text = o.details
+				}
+				s.advisories[i] = add_src(s.advisories[i], "osv")
+			}
+		}
+	}
+	s.fetched_at = now()
+	write_file(snap_path(dir), json(s))
+	added := []string{}
+	for i, x := range s.advisories {
+		if i >= before {
+			added = append(added, x.cve)
+		}
+	}
+	println(json(FeedOut{event: "feeds", advisories: len(s.advisories), new: added, kev_catalog: s.kev_catalog, errors: s.errors}))
+	if tried > 0 && okc == 0 {
+		exit(4)
+	}
+	exit(0)
+}
+
+type FeedOut struct {
+	event       string
+	advisories  int
+	new         []string
+	kev_catalog string
+	errors      []string
+}
+
+func feeds_ingest(a) {
+	dir := opt(a, "--feeds-dir")
+	if dir == "" {
+		dir = env("GUET_FEEDS_DIR")
+	}
+	f := opt(a, "--file")
+	if dir == "" || f == "" {
+		usage("feeds ingest needs --feeds-dir and --file")
+	}
+	mkdir(dir)
+	text := read_file(f)
+	if text == "" {
+		eprintln("guet: cannot read " + f)
+		exit(2)
+	}
+	s := load_snap(dir)
+	title := ""
+	for _, l := range split(text, "\n") {
+		if trim(l) != "" {
+			title = substr(trim(l), 0, 100)
+			break
+		}
+	}
+	n := 0
+	for _, id := range cve_ids(text) {
+		i := 0
+		s, i = upsert(s, id, "manual")
+		if s.advisories[i].text == "" || !contains(s.advisories[i].text, "\n") {
+			s.advisories[i].text = substr(text, 0, 4000)
+		}
+		if s.advisories[i].title == "" {
+			s.advisories[i].title = title
+		}
+		n = n + 1
+	}
+	s.fetched_at = now()
+	write_file(snap_path(dir), json(s))
+	println("{\"event\":\"ingest\",\"cves\":" + str(n) + "}")
+	exit(0)
+}
+
+func feeds_cmd(a) {
+	sub := ""
+	if len(a) > 2 {
+		sub = a[2]
+	}
+	if sub == "fetch" {
+		feeds_fetch(a)
+	} else if sub == "ingest" {
+		feeds_ingest(a)
+	} else if sub == "status" {
+		dir := opt(a, "--feeds-dir")
+		if dir == "" {
+			dir = env("GUET_FEEDS_DIR")
+		}
+		s := load_snap(dir)
+		age := 0
+		if s.fetched_at > 0 {
+			age = now() - s.fetched_at
+		}
+		println("{\"advisories\":" + str(len(s.advisories)) + ",\"fetched_at\":" + str(s.fetched_at) + ",\"age_seconds\":" + str(age) + ",\"kev_catalog\":\"" + s.kev_catalog + "\"}")
+		exit(0)
+	}
+	usage("feeds subcommands: fetch | ingest | status")
+}
+
+// ruleable: guet's DSL can express it today (php core, KEV, or composer package advisories that
+// matter for an installed version). Anything else is listed only with --all.
+func ruleable(x) {
+	if x.kev || len(x.pkgs) > 0 {
+		return true
+	}
+	for _, s := range x.sources {
+		if s == "phpnet" || s == "manual" {
+			return true
+		}
+	}
+	return false
+}
+
+func pending_advs(s, all) {
+	out := []Pend{}
+	for _, x := range s.advisories {
+		if !all && !ruleable(x) {
+			continue
+		}
+		_, st := find_rule(x.cve)
+		if st == "none" || st == "pending" {
+			out = append(out, Pend{cve: x.cve, title: x.title, text: x.text, kev: x.kev, epss: x.epss, state: st, severity: x.severity, published: x.published, fixed_in: x.fixed_in, products: x.products, packages: x.packages, pkgs: x.pkgs})
+		}
+	}
+	return sort_by(out, func(p, q) { return (p.kev && !q.kev) || (p.kev == q.kev && p.epss > q.epss) })
+}
+
+// ---------- helpers ----------
+func add_unique(xs, v) {
+	for _, x := range xs {
+		if x == v {
+			return xs
+		}
+	}
+	return append(xs, v)
+}
+
+func ver_less(a, b) {
+	p := split(a, ".")
+	q := split(b, ".")
+	i := 0
+	for i < 3 && i < len(p) && i < len(q) {
+		x := parse_int(p[i])
+		y := parse_int(q[i])
+		if x != y {
+			return x < y
+		}
+		i = i + 1
+	}
+	return false
+}
+
+// ---------- php.net changelog: authoritative fixed-in versions per branch ----------
+func feeds_phpnet(s, url, days) {
+	st, body, err := http_get(url)
+	if err != "" || st != 200 {
+		return s, "phpnet: " + err + " status " + str(st)
+	}
+	cutoff := time_format_utc(now()-days*86400, "%F")
+	ver := ""
+	date := ""
+	comp := ""
+	skip := true
+	for _, l := range split(body, "\n") {
+		g := regex_groups(l, "<h3>Version ([0-9]+\\.[0-9]+\\.[0-9]+)</h3>")
+		if len(g) >= 2 {
+			ver = g[1]
+			date = ""
+			comp = ""
+			skip = true
+			continue
+		}
+		if ver == "" {
+			continue
+		}
+		if date == "" {
+			d := regex_groups(l, "datetime='([0-9]{4}-[0-9]{2}-[0-9]{2})'")
+			if len(d) >= 2 {
+				date = d[1]
+				skip = date < cutoff
+			}
+			continue
+		}
+		if skip {
+			continue
+		}
+		c := regex_groups(l, "<li>([A-Za-z0-9_ ./-]+):[[:space:]]*$")
+		if len(c) >= 2 {
+			comp = c[1]
+			continue
+		}
+		ids := cve_ids(l)
+		if len(ids) == 0 {
+			continue
+		}
+		txt := trim(regex_replace(l, "<[^>]*>", ""))
+		desc := txt
+		gd := regex_groups(txt, "GHSA-[a-z0-9-]+ \\(([^)]*)\\)")
+		if len(gd) >= 2 {
+			desc = gd[1]
+		}
+		for _, id := range ids {
+			i := 0
+			s, i = upsert(s, id, "phpnet")
+			if s.advisories[i].title == "" {
+				s.advisories[i].title = desc
+			}
+			if s.advisories[i].published == "" || date < s.advisories[i].published {
+				s.advisories[i].published = date
+			}
+			s.advisories[i].fixed_in = add_unique(s.advisories[i].fixed_in, ver)
+			s.advisories[i].products = add_unique(s.advisories[i].products, "PHP "+comp)
+			line := "PHP " + ver + " (" + comp + "): " + txt
+			if len(s.advisories[i].text) < 3000 && !contains(s.advisories[i].text, line) {
+				s.advisories[i].text = s.advisories[i].text + line + "\n"
+			}
+		}
+	}
+	return s, ""
+}
+
+// ---------- NVD 2.0: severity + CPE fixed versions, polite rate limit ----------
+type NvdMatch struct {
+	vulnerable          bool
+	criteria            string
+	versionEndExcluding string
+}
+
+type NvdNode struct {
+	cpeMatch []NvdMatch
+}
+
+type NvdCfg struct {
+	nodes []NvdNode
+}
+
+type NvdDesc struct {
+	lang  string
+	value string
+}
+
+type NvdCvssData struct {
+	baseScore    float
+	baseSeverity string
+}
+
+type NvdMetric struct {
+	cvssData NvdCvssData
+}
+
+type NvdMetrics struct {
+	cvssMetricV31 []NvdMetric
+}
+
+type NvdCve struct {
+	id             string
+	published      string
+	descriptions   []NvdDesc
+	metrics        NvdMetrics
+	configurations []NvdCfg
+}
+
+type NvdVuln struct {
+	cve NvdCve
+}
+
+type NvdDoc struct {
+	totalResults    int
+	vulnerabilities []NvdVuln
+}
+
+func nvd_apply(s, v) {
+	i := adv_index(s, v.cve.id)
+	if i < 0 {
+		return s
+	}
+	x := s.advisories[i]
+	if x.published == "" {
+		x.published = substr(v.cve.published, 0, 10)
+	}
+	if x.text == "" {
+		for _, d := range v.cve.descriptions {
+			if d.lang == "en" {
+				x.text = d.value
+			}
+		}
+	}
+	if len(v.cve.metrics.cvssMetricV31) > 0 {
+		cm := v.cve.metrics.cvssMetricV31[0].cvssData
+		x.cvss = str(cm.baseScore)
+		x.severity = to_lower(cm.baseSeverity)
+	}
+	for _, cfg := range v.cve.configurations {
+		for _, n := range cfg.nodes {
+			for _, mt := range n.cpeMatch {
+				if mt.vulnerable && contains(mt.criteria, ":php:php:") && mt.versionEndExcluding != "" {
+					x.fixed_in = add_unique(x.fixed_in, mt.versionEndExcluding)
+				}
+			}
+		}
+	}
+	x = add_src(x, "nvd")
+	s.advisories[i] = x
+	return s
+}
+
+func nvd_get(url, key) {
+	// NVD answers 400 to a custom User-Agent header; send only apiKey, or nothing (plain http_get).
+	if key == "" {
+		st, b, e := http_get(url)
+		return st, b, e
+	}
+	st2, b2, e2 := http_request("GET", url, []string{"apiKey: " + key}, "")
+	return st2, b2, e2
+}
+
+func feeds_nvd(s, base, key, max, disc_days, delay) {
+	errs := []string{}
+	if disc_days > 0 {
+		t0 := time_format_utc(now()-disc_days*86400, "%Y-%m-%dT00:00:00.000")
+		t1 := time_format_utc(now(), "%Y-%m-%dT23:59:59.000")
+		st, b, e := nvd_get(base+"?virtualMatchString=cpe:2.3:a:php:php&pubStartDate="+t0+"&pubEndDate="+t1, key)
+		if e != "" || st != 200 || !json_valid(b) {
+			errs = append(errs, "nvd discovery: "+e+" status "+str(st))
+		} else {
+			for _, v := range parse(b, NvdDoc{}).vulnerabilities {
+				i := 0
+				s, i = upsert(s, v.cve.id, "nvd")
+				s = nvd_apply(s, v)
+			}
+		}
+		sleep(delay)
+	}
+	done := 0
+	ids := []string{}
+	for _, x := range s.advisories {
+		if x.cvss == "" {
+			ids = append(ids, x.cve)
+		}
+	}
+	for _, id := range ids {
+		if done >= max {
+			break
+		}
+		st, b, e := nvd_get(base+"?cveId="+id, key)
+		done = done + 1
+		if e != "" || st != 200 || !json_valid(b) {
+			errs = append(errs, "nvd "+id+": "+e+" status "+str(st))
+		} else {
+			for _, v := range parse(b, NvdDoc{}).vulnerabilities {
+				s = nvd_apply(s, v)
+			}
+		}
+		sleep(delay)
+	}
+	return s, errs
+}
+
+// ---------- GitHub advisories (composer ecosystem), driven by the packages the workspace really uses ----------
+type GhsaPkg struct {
+	ecosystem string
+	name      string
+}
+
+type GhsaVuln struct {
+	package                GhsaPkg
+	vulnerable_version_range string
+	first_patched_version  string
+}
+
+type GhsaAdv struct {
+	ghsa_id         string
+	cve_id          string
+	summary         string
+	severity        string
+	published_at    string
+	vulnerabilities []GhsaVuln
+}
+
+// installed: name -> versions for one ecosystem, read from the lock files / SBOMs of the workspace and, when a manifest is
+// given, of every repository path it lists (no full repo scan). Manifest SBOMs (image SBOMs) are read as well.
+func installed(ws, eco, mf) {
+	reset()
+	roots := []string{}
+	if ws != "" {
+		roots = append(roots, ws)
+	}
+	mrepos := []Repo{}
+	if mf != "" {
+		md := read_file(mf)
+		if json_valid(md) {
+			mrepos = parse(md, Manifest{}).repos
+		}
+	}
+	if ws == "" {
+		for _, r := range mrepos {
+			if r.path != "" {
+				roots = append(roots, r.path)
+			}
+		}
+	}
+	for _, root := range roots {
+		for _, p := range walk(root) {
+			n := base(p)
+			if n == "composer.lock" {
+				composer_lock(root, p, read_file(p))
+			} else if n == "package-lock.json" || n == "npm-shrinkwrap.json" {
+				npm_lock(root, p, read_file(p))
+			} else if n == "yarn.lock" {
+				yarn_lock(root, p, read_file(p))
+			} else if n == "pnpm-lock.yaml" {
+				pnpm_lock(root, p, read_file(p))
+			} else if is_sbom_name(n) {
+				sbom_file(root, p)
+			} else if n == "pom.xml" {
+				mvn_pom(root, p)
+			} else if n == "gradle.lockfile" {
+				gradle_lock(root, p, read_file(p))
+			} else if n == "build.gradle" || n == "build.gradle.kts" {
+				gradle_build(root, p, read_file(p))
+			} else if n == "libs.versions.toml" {
+				gradle_catalog(root, p, read_file(p))
+			} else if n == "go.mod" {
+				go_mod(root, p, read_file(p))
+			} else if n == "poetry.lock" {
+				py_poetry(root, p, read_file(p))
+			} else if is_req_file(p) {
+				py_req(root, p, false)
+			}
+		}
+	}
+	for _, r := range mrepos {
+		if r.sbom != "" {
+			sp := r.sbom
+			if !has_prefix(sp, "/") && ws != "" {
+				sp = ws + "/" + sp
+			}
+			sbom_file(ws, sp)
+		}
+	}
+	m := make(map[string][]string)
+	for _, it := range F_inst {
+		if it.eco == eco {
+			m[it.name] = add_unique(m[it.name], it.version)
+		}
+	}
+	reset()
+	return m
+}
+
+// relevant: is any installed version of this package inside (or not comparable to) the affected range?
+func relevant(eco, inst, name, rng) {
+	VER_SCHEME = scheme_for(eco)
+	vs := inst[pkgnorm(eco, name)]
+	if len(vs) == 0 {
+		return false
+	}
+	for _, v := range vs {
+		if range_match(v, rng) != "false" {
+			return true
+		}
+	}
+	return false
+}
+
+func ghsa_eco(eco) {
+	if eco == "pypi" {
+		return "pip"
+	}
+	return eco
+}
+
+func feeds_ghsa(s, base, token, eco, inst) {
+	names := sort(keys(inst))
+	reqs := 0
+	cap := 30
+	if token != "" {
+		cap = 200
+	}
+	errs := []string{}
+	hdr := []string{"User-Agent: guet", "Accept: application/vnd.github+json"}
+	if token != "" {
+		hdr = append(hdr, "Authorization: Bearer "+token)
+	}
+	k := 0
+	for k < len(names) {
+		end := k + 40
+		if end > len(names) {
+			end = len(names)
+		}
+		page := 1
+		for page <= 5 {
+			if reqs >= cap {
+				errs = append(errs, "ghsa "+eco+": stopped after "+str(cap)+" requests (set GUET_GITHUB_TOKEN to raise the cap to 200); package list truncated")
+				return s, errs
+			}
+			reqs = reqs + 1
+			st, b, e := http_request("GET", base+"/advisories?ecosystem="+ghsa_eco(eco)+"&type=reviewed&per_page=100&page="+str(page)+"&affects="+join(names[k:end], ","), hdr, "")
+			if e != "" || st != 200 || !json_valid(b) {
+				errs = append(errs, "ghsa "+eco+": "+e+" status "+str(st))
+				break
+			}
+			batch := parse(b, []GhsaAdv{})
+			for _, a := range batch {
+				if a.cve_id == "" {
+					continue
+				}
+				keep := false
+				for _, v := range a.vulnerabilities {
+					if relevant(eco, inst, v.package.name, v.vulnerable_version_range) {
+						keep = true
+					}
+				}
+				if !keep {
+					continue
+				}
+				i := 0
+				s, i = upsert(s, a.cve_id, "ghsa")
+				if s.advisories[i].title == "" {
+					s.advisories[i].title = a.summary
+				}
+				if s.advisories[i].severity == "" {
+					s.advisories[i].severity = a.severity
+				}
+				if s.advisories[i].published == "" {
+					s.advisories[i].published = substr(a.published_at, 0, 10)
+				}
+				for _, v := range a.vulnerabilities {
+					if !relevant(eco, inst, v.package.name, v.vulnerable_version_range) {
+						continue
+					}
+					s.advisories[i].packages = add_unique(s.advisories[i].packages, v.package.name+" ("+v.vulnerable_version_range+") fixed "+v.first_patched_version)
+					dup := false
+					for _, q := range s.advisories[i].pkgs {
+						if q.name == pkgnorm(eco, v.package.name) && q.affected == v.vulnerable_version_range {
+							dup = true
+						}
+					}
+					if !dup {
+						s.advisories[i].pkgs = append(s.advisories[i].pkgs, AdvPkg{eco: eco, name: pkgnorm(eco, v.package.name), affected: v.vulnerable_version_range, fixed: v.first_patched_version})
+					}
+				}
+			}
+			if len(batch) < 100 {
+				break
+			}
+			page = page + 1
+		}
+		k = end
+	}
+	return s, errs
+}
+
+// ---------- OSV package check ----------
+// For every package guet found in the lock files (name + exact version) ask OSV.dev (free, no token): querybatch returns the ids of the
+// advisories that hit that exact version, then each advisory's details (aliases, severity, affected ranges) are fetched once. Advisories that
+// carry a CVE id become snapshot advisories with package ranges, exactly like the GHSA source, so the rule review loop and the scan are unchanged.
+type OsvVid struct {
+	id string
+}
+
+type OsvBatchOne struct {
+	vulns           []OsvVid
+	next_page_token string
+}
+
+type OsvBatchRes struct {
+	results []OsvBatchOne
+}
+
+type OsvEvt struct {
+	introduced    string
+	fixed         string
+	last_affected string
+}
+
+type OsvRng struct {
+	events []OsvEvt
+}
+
+type OsvPk struct {
+	name      string
+	ecosystem string
+}
+
+type OsvAff struct {
+	package  OsvPk
+	ranges   []OsvRng
+	versions []string
+}
+
+type OsvDbs struct {
+	severity string
+}
+
+type OsvVuln struct {
+	id                string
+	aliases           []string
+	summary           string
+	details           string
+	published         string
+	database_specific OsvDbs
+	affected          []OsvAff
+}
+
+func osv_eco(eco) {
+	if eco == "composer" {
+		return "Packagist"
+	}
+	if eco == "pypi" {
+		return "PyPI"
+	}
+	if eco == "go" {
+		return "Go"
+	}
+	if eco == "maven" {
+		return "Maven"
+	}
+	return "npm"
+}
+
+// osv_range: OSV events (introduced / fixed / last_affected, possibly several pairs) -> guet range syntax (">= I, < F || ..."). "" when no
+// version-shaped event exists (git-commit ranges are ignored).
+func osv_range(rs) {
+	branches := []string{}
+	for _, r := range rs {
+		cl := []string{}
+		for _, e := range r.events {
+			if e.introduced != "" && e.introduced != "0" && v_ok(e.introduced) {
+				cl = append(cl, ">= "+e.introduced)
+			}
+			if e.fixed != "" && v_ok(e.fixed) {
+				cl = append(cl, "< "+e.fixed)
+				branches = append(branches, join(cl, ", "))
+				cl = []string{}
+			} else if e.last_affected != "" && v_ok(e.last_affected) {
+				cl = append(cl, "<= "+e.last_affected)
+				branches = append(branches, join(cl, ", "))
+				cl = []string{}
+			}
+		}
+		if len(cl) > 0 {
+			branches = append(branches, join(cl, ", "))
+		}
+	}
+	if len(branches) == 0 {
+		return ""
+	}
+	return join(branches, " || ")
+}
+
+func osv_fixed(rs) {
+	for _, r := range rs {
+		for _, e := range r.events {
+			if e.fixed != "" && v_ok(e.fixed) {
+				return e.fixed
+			}
+		}
+	}
+	return ""
+}
+
+func osv_cve(v) {
+	for _, al := range v.aliases {
+		if regex_match(al, "^CVE-[0-9]{4}-[0-9]{4,}$") {
+			return al
+		}
+	}
+	if regex_match(v.id, "^CVE-[0-9]{4}-[0-9]{4,}$") {
+		return v.id
+	}
+	return ""
+}
+
+func feeds_ospkg(s, base, eco, inst, cdir) {
+	errs := []string{}
+	VER_SCHEME = scheme_for(eco)
+	names := sort(keys(inst))
+	qs := []string{}
+	for _, n := range names {
+		for _, ver := range inst[n] {
+			if eco == "go" && has_prefix(ver, "v") {
+				ver = substr(ver, 1, len(ver))
+			}
+			if ver != "" {
+				qs = append(qs, "{\"package\":{\"name\":"+json_quote(n)+",\"ecosystem\":\""+osv_eco(eco)+"\"},\"version\":"+json_quote(ver)+"}")
+			}
+		}
+	}
+	ids := make(map[string]bool)
+	order := []string{}
+	trunc := 0
+	k := 0
+	for k < len(qs) {
+		end := k + 500
+		if end > len(qs) {
+			end = len(qs)
+		}
+		st, b, e := http_request("POST", base+"/v1/querybatch", []string{"Content-Type: application/json"}, "{\"queries\":["+join(qs[k:end], ",")+"]}")
+		if e != "" || st != 200 || !json_valid(b) {
+			errs = append(errs, "osv "+eco+": batch failed ("+cut_text(e, 60)+" HTTP "+str(st)+")")
+			return s, errs
+		}
+		for _, one := range parse(b, OsvBatchRes{}).results {
+			if one.next_page_token != "" {
+				trunc = trunc + 1
+			}
+			for _, x := range one.vulns {
+				if !has(ids, x.id) {
+					ids[x.id] = true
+					order = append(order, x.id)
+				}
+			}
+		}
+		k = end
+	}
+	if trunc > 0 {
+		errs = append(errs, "osv "+eco+": "+str(trunc)+" package(s) have more advisories than one page; the list is truncated")
+	}
+	cap := 1500
+	nocve := 0
+	failed := 0
+	for i, id := range order {
+		if i >= cap {
+			errs = append(errs, "osv "+eco+": "+str(len(order)-cap)+" advisories were not fetched (cap "+str(cap)+")")
+			break
+		}
+		if !regex_match(id, "^[A-Za-z0-9._-]{3,60}$") {
+			continue
+		}
+		// advisory details rarely change: keep them a week in <feeds>/osvpkg/<id>.json (first line = fetch time) so repeat sweeps are fast
+		b := ""
+		cp := cdir + "/" + id + ".json"
+		if stat_kind(cp) == 1 {
+			cl := split(read_file(cp), "\n")
+			if len(cl) >= 2 && now()-parse_int(trim(cl[0])) < 604800 {
+				b = join(cl[1:], "\n")
+			}
+		}
+		if b == "" || !json_valid(b) {
+			st, b2, e := http_request("GET", base+"/v1/vulns/"+id, []string{}, "")
+			if e != "" || st != 200 || !json_valid(b2) {
+				failed = failed + 1
+				continue
+			}
+			b = b2
+			write_file(cp, str(now())+"\n"+b)
+		}
+		v := parse(b, OsvVuln{})
+		cve := osv_cve(v)
+		if cve == "" {
+			nocve = nocve + 1
+			continue
+		}
+		hits := []AdvPkg{}
+		for _, af := range v.affected {
+			if af.package.ecosystem != osv_eco(eco) {
+				continue
+			}
+			rng := osv_range(af.ranges)
+			if rng == "" || !relevant(eco, inst, af.package.name, rng) {
+				continue
+			}
+			hits = append(hits, AdvPkg{eco: eco, name: pkgnorm(eco, af.package.name), affected: rng, fixed: osv_fixed(af.ranges)})
+		}
+		if len(hits) == 0 {
+			continue
+		}
+		ai := 0
+		s, ai = upsert(s, cve, "ospkg")
+		if s.advisories[ai].title == "" {
+			s.advisories[ai].title = cut_text(v.summary, 200)
+		}
+		if s.advisories[ai].text == "" {
+			// the advisory text is already here: without it the generic OSV enrichment would fetch every one of them again, one by one
+			s.advisories[ai].text = cut_text(v.details, 1500)
+			if s.advisories[ai].text == "" {
+				s.advisories[ai].text = cut_text(v.summary, 400)
+			}
+		}
+		if s.advisories[ai].severity == "" {
+			s.advisories[ai].severity = to_lower(v.database_specific.severity)
+		}
+		if s.advisories[ai].published == "" {
+			s.advisories[ai].published = substr(v.published, 0, 10)
+		}
+		for _, h := range hits {
+			dup := false
+			for _, q := range s.advisories[ai].pkgs {
+				if q.name == h.name && q.affected == h.affected {
+					dup = true
+				}
+			}
+			if !dup {
+				s.advisories[ai].pkgs = append(s.advisories[ai].pkgs, h)
+				s.advisories[ai].packages = add_unique(s.advisories[ai].packages, h.name+" ("+h.affected+") fixed "+h.fixed)
+			}
+		}
+	}
+	if failed > 0 {
+		errs = append(errs, "osv "+eco+": "+str(failed)+" advisory detail(s) could not be fetched")
+	}
+	if nocve > 0 {
+		errs = append(errs, "osv "+eco+": "+str(nocve)+" advisories without a CVE id were skipped (guet rules are keyed by CVE)")
+	}
+	return s, errs
+}

@@ -1,0 +1,461 @@
+// scan.src — M1: the host-platform contract. Many repos, state in/out, delta events (NDJSON).
+type Repo struct {
+	php string
+	sapi string
+	os string
+	clone string
+	branch string
+	owner string
+	sbom string
+	name string
+	path string
+	team string
+	url string
+	ref string
+}
+
+type Manifest struct {
+	repos []Repo
+}
+
+type Ent struct {
+	k string
+	v string
+}
+
+type St struct {
+	version int
+	entries []Ent
+}
+
+type VEv struct {
+	event   string
+	repo    string
+	team    string
+	cve     string
+	verdict string
+	prev    string
+	reason  string
+	changed bool
+	kev     bool
+	epss    string
+}
+
+type Sum struct {
+	event    string
+	guet     string
+	repos    int
+	cves     int
+	affected int
+	likely   int
+	changed  int
+	errors   int
+	digest   string
+	open     int
+	breached int
+	due_soon int
+	accepted int
+	fixed    int
+	reopened int
+	pending  int
+	pending_cves []string
+	exit     int
+}
+
+// apply_declared: runtime facts the manifest declares for a repository whose code cannot say (the production php version, SAPI, OS).
+// They fill gaps only; what the repository itself shows wins. Evidence says "declared in the manifest".
+func apply_declared(r) {
+	e := Ev{file: "(manifest)", line: 0, text: "declared in the manifest for " + r.name + " (not verified)"}
+	if r.php != "" && F_phpver == "" && F_phpbranch == "" && regex_match(r.php, "^[0-9]+\\.[0-9]+\\.[0-9]+$") {
+		F_phpver = r.php
+		F_phpev = append(F_phpev, e)
+		F_hasphp = true
+	}
+	if r.sapi != "" && F_sapi == "" && in_set(r.sapi, "fpm|modphp|cli") {
+		set_sapi(r.sapi, e)
+	}
+	if r.os != "" && F_os == "" && in_set(r.os, "linux|windows") {
+		set_os(r.os, e)
+	}
+}
+
+func load_state(path) {
+	m := make(map[string]string)
+	if path == "" {
+		return m
+	}
+	d := read_file(path)
+	if d == "" || !json_valid(d) {
+		return m
+	}
+	st := parse(d, St{})
+	for _, e := range st.entries {
+		m[e.k] = e.v
+	}
+	return m
+}
+
+func load_repos(workspace, manifest) {
+	out := []Repo{}
+	if manifest != "" {
+		d := read_file(manifest)
+		if d == "" || !json_valid(d) {
+			eprintln("guet: cannot read manifest " + manifest)
+			exit(2)
+		}
+		mf := parse(d, Manifest{})
+		for _, r := range mf.repos {
+			p := r.path
+			if p == "" {
+				p = r.name
+			}
+			if !has_prefix(p, "/") {
+				p = workspace + "/" + p
+			}
+			sb := r.sbom
+			if sb != "" && !has_prefix(sb, "/") {
+				sb = workspace + "/" + sb
+			}
+			out = append(out, Repo{name: r.name, path: p, team: r.team, sbom: sb, owner: r.owner, clone: r.clone, branch: r.branch, php: r.php, sapi: r.sapi, os: r.os, url: r.url, ref: r.ref})
+		}
+		return out
+	}
+	for _, n := range sort(list_dir(workspace)) {
+		k, _, _ := stat(workspace + "/" + n)
+		if k == 2 && !has_prefix(n, ".") {
+			out = append(out, Repo{name: n, path: workspace + "/" + n, team: "", sbom: "", owner: "", clone: "", branch: "", php: "", sapi: "", os: "", url: "", ref: ""})
+		}
+	}
+	return out
+}
+
+
+// cve_url: where a human reads about the CVE.
+func cve_url(id) {
+	if has_prefix(id, "CVE-") {
+		return "https://nvd.nist.gov/vuln/detail/" + id
+	}
+	return ""
+}
+
+// file_link: a web link to a file and line of the repository at its ref (GitLab and GitHub shapes); "" when we cannot build a safe one.
+func file_link(url, ref, f, ln) {
+	if url == "" || ref == "" || !regex_match(f, "^[A-Za-z0-9._/@+-]+$") || contains(f, "..") {
+		return ""
+	}
+	mid := "/-/blob/"
+	if contains(url, "github.com") {
+		mid = "/blob/"
+	}
+	l := ""
+	if ln > 0 {
+		l = "#L" + str(ln)
+	}
+	return url + mid + ref + "/" + f + l
+}
+
+// trace_md: the finding as text to paste to a coding agent: CVE link + title, repo, verdict, and the exact code/config evidence
+// (file:line + the matching text + a link) that led to it. This is guet's added value: it points at real source.
+func trace_md(r, id, ttl, sev, isk, res) {
+	ref := r.ref
+	if ref == "" {
+		ref = r.branch
+	}
+	t := "# " + id + ": " + ttl + "\n\n"
+	if cve_url(id) != "" {
+		t = t + "- CVE: " + cve_url(id) + "\n"
+	}
+	rl := "- Repository: " + r.name
+	if r.url != "" {
+		rl = rl + " (" + r.url + ")"
+	}
+	if ref != "" {
+		rl = rl + ", ref " + ref
+	}
+	t = t + rl + "\n"
+	if sev != "" {
+		t = t + "- Severity: " + sev
+		if isk {
+			t = t + " (known exploited, CISA KEV)"
+		}
+		t = t + "\n"
+	}
+	t = t + "- guet verdict: " + res.verdict + ": " + res.reason + "\n"
+	if res.devonly {
+		t = t + "- Scope: only a DEVELOPMENT dependency is affected (not part of the shipped application unless dev dependencies are deployed)\n"
+	}
+	if res.fix != "" {
+		t = t + "- Fixed in: " + res.fix + "\n"
+	}
+	for _, m := range res.mitig {
+		t = t + "- Mitigation: " + m + "\n"
+	}
+	t = t + "\n## Evidence (what guet found in this repository)\n"
+	for _, c := range res.conds {
+		lbl := c.detail
+		if c.name != "" {
+			lbl = c.name + ": " + c.detail
+		}
+		t = t + "- [" + c.status + "] " + cut_text(lbl, 300) + "\n"
+		for i, e := range c.ev {
+			if i >= 4 {
+				break
+			}
+			ln := ""
+			if e.line > 0 {
+				ln = ":" + str(e.line)
+			}
+			t = t + "  - " + e.file + ln + "  `" + cut_text(trim(e.text), 160) + "`"
+			fl := file_link(r.url, ref, e.file, e.line)
+			if fl != "" {
+				t = t + "  " + fl
+			}
+			t = t + "\n"
+		}
+	}
+	t = t + "\n## Task\nScope and implement the fix for this finding in this repository. The evidence above shows where the affected version, configuration or code lives (the paths are relative to the repository root). Keep the change minimal, say what you could not verify, and do not guess a patch level.\n"
+	return cut_text(t, 6000)
+}
+
+func scan(a) {
+	workspace := ""
+	manifest := ""
+	advisory := ""
+	sin := ""
+	sout := ""
+	dout := ""
+	fdir := ""
+	lin := ""
+	lout := ""
+	tdir := ""
+	slaf := ""
+	ddir := ""
+	full := false
+	i := 2
+	for i < len(a) {
+		if a[i] == "--full" {
+			full = true
+			i = i + 1
+		} else if i+1 < len(a) && a[i] == "--workspace" {
+			workspace = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--manifest" {
+			manifest = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--advisory" {
+			advisory = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--state-in" {
+			sin = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && (a[i] == "--feeds-dir" || a[i] == "--rules-dir") {
+			if a[i] == "--feeds-dir" {
+				fdir = a[i+1]
+			}
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--ledger-in" {
+			lin = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--ledger-out" {
+			lout = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--triage-dir" {
+			tdir = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--sla-file" {
+			slaf = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--digest-dir" {
+			ddir = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && (a[i] == "--now" || a[i] == "--state-dir") {
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--digest-out" {
+			dout = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--state-out" {
+			sout = a[i+1]
+			i = i + 2
+		} else {
+			usage("unknown argument " + a[i])
+		}
+	}
+	if workspace == "" {
+		usage("--workspace is required")
+	}
+	ids := rule_ids()
+	if advisory != "" {
+		t := read_file(advisory)
+		if t == "" {
+			eprintln("guet: cannot read " + advisory)
+			exit(2)
+		}
+		ids = cve_ids(t)
+	}
+	if fdir == "" {
+		fdir = env("GUET_FEEDS_DIR")
+	}
+	snap := load_snap(fdir)
+	prev := load_state(sin)
+	repos := load_repos(workspace, manifest)
+	ents := []Ent{}
+	dl := []DL{}
+	obs := []Obs{}
+	now0 := the_now(a)
+	aff := 0
+	lik := 0
+	chg := 0
+	errs := 0
+	for _, r := range repos {
+		k, _, _ := stat(r.path)
+		if k != 2 {
+			errs = errs + 1
+			println(json(VEv{event: "error", repo: r.name, team: r.team, reason: "repo path is not a directory: " + r.path}))
+			continue
+		}
+		reset()
+		gather(r.path)
+		apply_declared(r)
+		if r.sbom != "" {
+			sk, _, _ := stat(r.sbom)
+			if sk != 1 {
+				errs = errs + 1
+				println(json(VEv{event: "error", repo: r.name, team: r.team, reason: "sbom file not found: " + r.sbom}))
+			} else {
+				sbom_file(workspace, r.sbom)
+			}
+		}
+		for _, w := range F_sbomwarn {
+			errs = errs + 1
+			println(json(VEv{event: "error", repo: r.name, team: r.team, reason: w}))
+		}
+		for _, id := range ids {
+			res := evaluate(id)
+			key := r.name + "|" + id
+			pv := prev[key]
+			seen := has(prev, key)
+			changed := !seen || pv != res.verdict
+			ents = append(ents, Ent{k: key, v: res.verdict})
+			if res.verdict == "AFFECTED" {
+				aff = aff + 1
+			} else if res.verdict == "LIKELY" {
+				lik = lik + 1
+			}
+			if changed {
+				chg = chg + 1
+			}
+			ai := adv_index(snap, id)
+			isk := false
+			ep := ""
+			if ai >= 0 {
+				isk = snap.advisories[ai].kev
+				ep = snap.advisories[ai].epss
+			}
+			sev := ""
+			ttl := ""
+			if ai >= 0 {
+				sev = snap.advisories[ai].severity
+				ttl = snap.advisories[ai].title
+			}
+			if ttl == "" {
+				ttl = res.title
+			}
+			obs = append(obs, Obs{repo: r.name, cve: id, team: r.team, owner: r.owner, verdict: res.verdict, severity: sev, title: ttl, reason: res.reason, epss: ep, kev: isk, trace: trace_md(r, id, ttl, sev, isk, res), repo_url: r.url, dev_only: res.devonly})
+			if changed || full {
+				println(json(VEv{event: "verdict", repo: r.name, team: r.team, cve: id, verdict: res.verdict, prev: pv, reason: res.reason, changed: changed, kev: isk, epss: ep}))
+			}
+			if changed && (res.verdict == "AFFECTED" || res.verdict == "LIKELY" || pv == "AFFECTED" || pv == "LIKELY") {
+				was := ""
+				if seen {
+					was = " (was " + pv + ")"
+				}
+				dl = append(dl, DL{team: r.team, text: "- " + res.verdict + " " + r.name + " " + id + was + ": " + res.reason})
+			}
+		}
+	}
+	pcves := []string{}
+	needed := []string{}
+	for _, p := range pending_advs(snap, false) {
+		pcves = append(pcves, p.cve)
+		key := "*|" + p.cve
+		val := "rule-" + p.state
+		ents = append(ents, Ent{k: key, v: val})
+		if prev[key] != val {
+			flag := ""
+			if p.kev {
+				flag = " [KEV]"
+			}
+			if p.epss != "" {
+				flag = flag + " [EPSS " + p.epss + "]"
+			}
+			if p.severity != "" {
+				flag = flag + " [" + p.severity + "]"
+			}
+			needed = append(needed, "- RULE NEEDED "+p.cve+flag+": "+p.title+" ("+p.state+")")
+		}
+	}
+	for i, n := range needed {
+		if i < 15 {
+			dl = append(dl, DL{team: "", text: n})
+		}
+	}
+	if len(needed) > 15 {
+		dl = append(dl, DL{team: "", text: "- (+" + str(len(needed)-15) + " more RULE NEEDED; list them with: guet rules pending)"})
+	}
+	accepted := make(map[string]bool)
+	sl := TRes{led: Ledger{version: 1, updated: 0, entries: []LEnt{}, history: []Hist{}}, events: []string{}, digest: []DL{}, accepted: accepted, open: 0, breached: 0, soon: 0, nacc: 0, fixed: 0, reopened: 0}
+	if lout != "" || lin != "" {
+		sd := opt(a, "--state-dir")
+		if sd == "" {
+			sd = env("GUET_STATE_DIR")
+		}
+		if tdir == "" && sd != "" {
+			tdir = sd + "/triage"
+		}
+		if slaf == "" && sd != "" {
+			slaf = sd + "/sla.json"
+		}
+		sl = triage_apply(load_ledger(lin), obs, load_decs(tdir), load_pol(slaf), now0)
+		for _, ev := range sl.events {
+			println(ev)
+		}
+		for _, x := range sl.digest {
+			dl = append(dl, x)
+		}
+		if lout != "" {
+			write_file(lout, json(sl.led))
+		}
+		accepted = sl.accepted
+	}
+	aff = 0
+	lik = 0
+	for _, o := range obs {
+		if accepted[o.repo+"|"+o.cve] {
+			continue
+		}
+		if o.verdict == "AFFECTED" {
+			aff = aff + 1
+		} else if o.verdict == "LIKELY" {
+			lik = lik + 1
+		}
+	}
+	code := 0
+	if aff > 0 {
+		code = 90
+	} else if lik > 0 || errs > 0 {
+		code = 91
+	}
+	digest := render_digest(dl)
+	if ddir != "" {
+		write_team_digests(ddir, dl)
+	}
+	if sout != "" {
+		write_file(sout, json(St{version: 1, entries: ents}))
+	}
+	if dout != "" {
+		write_file(dout, digest)
+	}
+	s := Sum{event: "summary", guet: VERSION, repos: len(repos), cves: len(ids), affected: aff, likely: lik, changed: chg, errors: errs, digest: digest, open: sl.open, breached: sl.breached, due_soon: sl.soon, accepted: sl.nacc, fixed: sl.fixed, reopened: sl.reopened, pending: len(pcves), pending_cves: pcves, exit: code}
+	println(json(s))
+	exit(code)
+}

@@ -1,0 +1,7 @@
+# direct dependencies, hand written
+requests==2.19.1
+flask>=2.0
+Typing_Extensions==4.0.0 ; python_version < "3.11"
+django @ https://example.com/django-9.9.tar.gz
+-e git+https://github.com/x/y.git#egg=y
+-r requirements-dev.txt

@@ -1,0 +1,189 @@
+// pep440.src — PEP 440 version ordering for PyPI (a1 < b1 < rc1 < final < post1; dev below its release).
+// Used instead of semver whenever the rule's product is "pypi".
+var VER_SCHEME = "semver"
+
+func scheme_for(eco) {
+	if eco == "pypi" {
+		return "pep440"
+	}
+	if eco == "maven" {
+		return "maven"
+	}
+	return "semver"
+}
+
+func pkgnorm(eco, name) {
+	if eco == "pypi" {
+		return regex_replace(to_lower(trim(name)), "[-_.]+", "-")
+	}
+	return to_lower(trim(name))
+}
+
+// p440 -> key []int (epoch, release..., pre, post, dev) and ok
+func p440(v) {
+	s := to_lower(trim(v))
+	if has_prefix(s, "v") {
+		s = substr(s, 1, len(s))
+	}
+	s = split(s, "+")[0]
+	key := []int{}
+	epoch := 0
+	if contains(s, "!") {
+		parts := split(s, "!")
+		if !regex_match(parts[0], "^[0-9]+$") {
+			return key, false
+		}
+		epoch = parse_int(parts[0])
+		s = parts[1]
+	}
+	m := regex_find(s, "^[0-9]+(\\.[0-9]+)*")
+	if m == "" {
+		return key, false
+	}
+	key = append(key, epoch)
+	rel := []int{}
+	for _, part := range split(m, ".") {
+		rel = append(rel, parse_int(part))
+	}
+	for len(rel) > 1 && rel[len(rel)-1] == 0 {
+		rel = rel[0 : len(rel)-1]
+	}
+	for _, num := range rel {
+		key = append(key, num)
+	}
+	rest := substr(s, len(m), len(s))
+	pre := 1000000000
+	post := -1
+	dev := 1000000000000
+	haspre := false
+	haspost := false
+	hasdev := false
+	guard := 0
+	for rest != "" && guard < 6 {
+		guard = guard + 1
+		whole := regex_find(rest, "^[-_.]?(alpha|beta|preview|pre|rc|a|b|c)[-_.]?[0-9]*")
+		if whole != "" && !haspre && !haspost && !hasdev {
+			g := regex_groups(rest, "^[-_.]?(alpha|beta|preview|pre|rc|a|b|c)[-_.]?([0-9]*)")
+			rank := 2
+			if g[1] == "alpha" || g[1] == "a" {
+				rank = 0
+			} else if g[1] == "beta" || g[1] == "b" {
+				rank = 1
+			}
+			pre = rank*1000000 + parse_int(g[2])
+			haspre = true
+			rest = substr(rest, len(whole), len(rest))
+			continue
+		}
+		whole = regex_find(rest, "^(-[0-9]+|[-_.]?(post|rev|r)[-_.]?[0-9]*)")
+		if whole != "" && !haspost && !hasdev {
+			g := regex_groups(rest, "^(-([0-9]+)|[-_.]?(post|rev|r)[-_.]?([0-9]*))")
+			n := 0
+			if g[2] != "" {
+				n = parse_int(g[2])
+			} else {
+				n = parse_int(g[4])
+			}
+			post = n
+			haspost = true
+			rest = substr(rest, len(whole), len(rest))
+			continue
+		}
+		whole = regex_find(rest, "^[-_.]?dev[-_.]?[0-9]*")
+		if whole != "" && !hasdev {
+			g := regex_groups(rest, "^[-_.]?dev[-_.]?([0-9]*)")
+			dev = parse_int(g[1])
+			hasdev = true
+			rest = substr(rest, len(whole), len(rest))
+			continue
+		}
+		return key, false
+	}
+	if !haspre && !haspost && hasdev {
+		pre = -1
+	}
+	key = append(key, -2)
+	key = append(key, pre)
+	key = append(key, post)
+	key = append(key, dev)
+	return key, true
+}
+
+// key layout: [epoch, rel..., -2, pre, post, dev]; compare release parts padded with zeros up to the -2 marker
+func split_key(k) {
+	rel := []int{}
+	tail := []int{}
+	seen := false
+	for i, x := range k {
+		if i == 0 {
+			continue
+		}
+		if x == -2 && !seen {
+			seen = true
+			continue
+		}
+		if seen {
+			tail = append(tail, x)
+		} else {
+			rel = append(rel, x)
+		}
+	}
+	return rel, tail
+}
+
+func pcmp(a, b) {
+	x, xok := p440(a)
+	y, yok := p440(b)
+	if !xok || !yok {
+		return 0, false
+	}
+	if x[0] != y[0] {
+		if x[0] < y[0] {
+			return -1, true
+		}
+		return 1, true
+	}
+	xr, xt := split_key(x)
+	yr, yt := split_key(y)
+	i := 0
+	for i < len(xr) || i < len(yr) {
+		xv := 0
+		yv := 0
+		if i < len(xr) {
+			xv = xr[i]
+		}
+		if i < len(yr) {
+			yv = yr[i]
+		}
+		if xv != yv {
+			if xv < yv {
+				return -1, true
+			}
+			return 1, true
+		}
+		i = i + 1
+	}
+	j := 0
+	for j < len(xt) && j < len(yt) {
+		if xt[j] != yt[j] {
+			if xt[j] < yt[j] {
+				return -1, true
+			}
+			return 1, true
+		}
+		j = j + 1
+	}
+	return 0, true
+}
+
+func v_ok(v) {
+	if VER_SCHEME == "maven" {
+		return mvn_ok(v)
+	}
+	if VER_SCHEME == "pep440" {
+		_, ok := p440(v)
+		return ok
+	}
+	_, _, ok := vparse(v)
+	return ok
+}

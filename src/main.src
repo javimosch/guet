@@ -1,0 +1,272 @@
+var VERSION = "0.2.0"
+
+type Out struct {
+	guet    string
+	repo    string
+	cves    int
+	summary string
+	results []Res
+	exit    int
+}
+
+func guide() {
+	return "{\"name\":\"guet\",\"version\":\"" + VERSION + "\",\"purpose\":\"answers: are we concerned by this CVE? verdicts come from deterministic probes over code/config, never from an LLM\"," +
+		"\"commands\":[{\"cmd\":\"guet ask --file <advisory.txt|-> (--repo <dir> | --repo-name NAME --state-dir D) [--sbom bom.json] [--text]\",\"does\":\"extract CVE ids from advisory text, evaluate each against the repo, print JSON (stdout)\"},{\"cmd\":\"guet scan --workspace <dir> [--manifest repos.json] [--advisory file] [--state-in s.json] [--state-out s.json] [--digest-out d.md] [--full]\",\"does\":\"many repos x CVEs; NDJSON on stdout: one verdict event per CHANGED (repo,cve) vs --state-in (all with --full), then a final summary event with a markdown digest. Same exit codes as ask.\"},{\"cmd\":\"guet rules list|schema|show CVE|draft CVE [--propose]|validate --file f|-|propose --file f|- --by NAME|approve CVE --by NAME|approve-package --min-severity high --by NAME|revoke-package --by NAME|summary|reject CVE --reason R|pending --feeds-dir F [--all]\",\"does\":\"the rule review loop; rules are JSON data (see rules schema); only built-in and approved rules decide verdicts; GUET_NO_APPROVE=1 makes approve refuse\"},{\"cmd\":\"guet feeds fetch|ingest --file advisory.txt|status --feeds-dir F [--products php] [--workspace W] [--sources kev,epss,osv,phpnet,nvd,ghsa]\",\"does\":\"fetch CISA KEV, php.net changelog (fixed-in per branch), NVD (cvss + cpe), GitHub advisories for the workspace composer packages, EPSS and OSV into an offline snapshot; ingest pasted advisory text; scan/pending only read the snapshot\"},{\"cmd\":\"guet inventory --repo DIR [--sbom bom.json] [--eco composer|npm|pypi|go|maven]\",\"does\":\"prints every package guet extracted from the repo (name, version, file, line, dev, note); empty version = unpinned/unknown\"},{\"cmd\":\"guet triage ack|accept|reopen REPO CVE --by NAME [--reason R --until YYYY-MM-DD --eta DATE] | list [--status open|acked|accepted|expired|breached|fixed --team T --all] | show REPO CVE | log [--limit N] | sla  (--state-dir D)\",\"does\":\"findings ledger + SLA clocks. Humans write immutable decision files under D/triage, scans write D/ledger.json, so they never overwrite each other. accept-risk needs a reason and an expiry (max 365 days) and refuses under GUET_NO_APPROVE=1. log = every decision (ack/accept/reopen), newest first, with who, why and until when. A finding is FIXED only when a later scan confirms it. Policy: D/sla.json (days: kev critical high medium low likely warn escalate)\"},{\"cmd\":\"guet sweep --state-dir D --manifest FILE|- [--feeds] [--max-output N]\",\"does\":\"the whole 12-hourly job in one command: refresh git worktrees (manifest entries with clone+branch), feeds, scan, advance the state only after a clean scan, per-team digests, rules needed, dashboard publish; prints ONE compact JSON (<= 10000 bytes by default) for RemoteFS/cron. Manifest repos: {name, path | clone+branch, team, owner, sbom}. Secrets via *_FILE env, never argv\"},{\"cmd\":\"guet links refresh --state-dir D [--cve CVE-..]\",\"does\":\"find tickets that mention the CVE of each open finding: GitLab issues and merge requests of GUET_GITLAB_GROUP (token GITLAB_TOKEN) and EasyRedmine tickets (EASYREDMINE_BASE_URL, EASYREDMINE_API_KEY); writes <state>/links.json, shown by the dashboard. Part of every sweep when configured; tokens come from the environment or *_FILE\"},{\"cmd\":\"guet approvals list --state-dir D [--limit N]\",\"does\":\"who approved or revoked package rules (rules approve-package / revoke-package), when and how many, newest first\"},{\"cmd\":\"guet scans list --state-dir D [--limit N]\",\"does\":\"the scan log, newest first: when, repository (all = a full sweep), who (the signed-in user, or cron), trigger, outcome, counts, seconds. Every sweep and every sweep --only appends to it (pass --by NAME --trigger manual|cron)\"},{\"cmd\":\"guet dashboard publish --state-dir D --owner O [--artifact A]\",\"does\":\"publish the live dashboard to hart natively (key in GUET_HART_KEY or GUET_HART_KEY_FILE)\"},{\"cmd\":\"guet dashboard data [--state-dir D --feeds-dir F --title T --demo] | html\",\"does\":\"the live findings page for hart: html is the static template (paints from window.HART_DATA), data is its JSON (kpis, teams, trend, findings, activity) built from the ledger + decisions + SLA policy; publish with scripts/guet-publish-dashboard.sh\"},{\"cmd\":\"guet semver <version> <range> [pep440]\",\"does\":\"prints {match: true|false|unknown}; the exact comparison used by package_version conditions\"},{\"cmd\":\"guet guide\",\"does\":\"this document\"},{\"cmd\":\"guet --version\"}]," +
+		"\"verdicts\":{\"AFFECTED\":\"version in range and all exploit conditions confirmed\",\"LIKELY\":\"in range, some condition unverifiable (or no rule); never treated as safe\",\"NOT REACHABLE\":\"in range, a condition is provably false\",\"NOT AFFECTED\":\"version outside the range\"}," +
+		"\"exit_codes\":{\"0\":\"no AFFECTED/LIKELY\",\"90\":\"at least one AFFECTED\",\"91\":\"LIKELY but none AFFECTED\",\"2\":\"usage error\"}," +
+		"\"coverage\":{\"php/composer\":\"condition-aware for the built-in 5 CVEs plus any approved rule (probes: php version/sapi/os/charset, ini keys, regex over files)\",\"other ecosystems\":\"none yet\"}," +
+		"\"limits\":\"M0: probes match literal call sites only; dynamic calls are not seen. Unknown CVEs yield LIKELY (no-rule).\"}"
+}
+
+func cve_ids(text) {
+	seen := make(map[string]bool)
+	out := []string{}
+	rest := text
+	for {
+		m := regex_find(rest, "CVE-[0-9]{4}-[0-9]{4,}")
+		if m == "" {
+			break
+		}
+		if !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+		i := 0
+		parts := split(rest, m)
+		i = len(parts[0]) + len(m)
+		rest = substr(rest, i, len(rest))
+	}
+	return out
+}
+
+func usage(msg) {
+	eprintln("guet: " + msg)
+	eprintln("usage: guet ask --file <advisory.txt|-> [--repo <dir>] [--text] | guet rules | guet guide | guet --version")
+	exit(2)
+}
+
+func text_out(o) {
+	println("guet " + VERSION + " — " + o.repo + " — " + str(o.cves) + " CVE(s)")
+	for _, r := range o.results {
+		println("")
+		println(r.verdict + "  " + r.cve + "  " + r.title)
+		println("  " + r.reason)
+		for _, c := range r.conds {
+			mark := "?"
+			if c.status == "true" {
+				mark = "Y"
+			} else if c.status == "false" {
+				mark = "N"
+			}
+			println("  [" + mark + "] " + c.name + " — " + c.detail)
+			for _, e := range c.ev {
+				println("        " + e.file + ":" + str(e.line) + "  " + e.text)
+			}
+		}
+		for _, m := range r.mitig {
+			println("  mitigate: " + m)
+		}
+		if r.fix != "" {
+			println("  fix: " + r.fix)
+		}
+	}
+}
+
+// repo_by_name: the path (and image SBOM) of a repository of the last sweep's resolved manifest. The caller names it; it never supplies a path.
+func repo_by_name(a, name) {
+	r := repo_entry(a, name)
+	return r.path, r.sbom
+}
+
+func repo_entry(a, name) {
+	sd := opt(a, "--state-dir")
+	if sd == "" {
+		sd = env("GUET_STATE_DIR")
+	}
+	d := read_file(sd + "/manifest.resolved.json")
+	if sd == "" || !json_valid(d) {
+		eprintln("guet: no resolved manifest in the state directory: run `guet sweep` first")
+		exit(2)
+	}
+	for _, r := range parse(d, Manifest{}).repos {
+		if r.name == name {
+			return r
+		}
+	}
+	eprintln("guet: unknown repository " + name + " (not in the last sweep's manifest)")
+	exit(2)
+}
+
+func ask(a) {
+	file := ""
+	repo := "."
+	asText := false
+	sbomf := ""
+	rname := ""
+	i := 2
+	for i < len(a) {
+		if a[i] == "--file" && i+1 < len(a) {
+			file = a[i+1]
+			i = i + 2
+		} else if a[i] == "--repo" && i+1 < len(a) {
+			repo = a[i+1]
+			i = i + 2
+		} else if a[i] == "--text" {
+			asText = true
+			i = i + 1
+		} else if a[i] == "--json" {
+			i = i + 1
+		} else if i+1 < len(a) && a[i] == "--sbom" {
+			sbomf = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--repo-name" {
+			rname = a[i+1]
+			i = i + 2
+		} else if i+1 < len(a) && a[i] == "--state-dir" {
+			i = i + 2
+		} else if i+1 < len(a) && (a[i] == "--rules-dir" || a[i] == "--feeds-dir") {
+			i = i + 2
+		} else {
+			usage("unknown argument " + a[i])
+		}
+	}
+	if file == "" {
+		usage("--file is required")
+	}
+	// stdin is consumed first: a host that streams it must not hit a closed pipe when a later check refuses the call
+	text := ""
+	if file == "-" {
+		text = read_stdin()
+	} else {
+		text = read_file(file)
+		if text == "" {
+			eprintln("guet: cannot read " + file)
+			exit(2)
+		}
+	}
+	declared := Repo{name: "", path: "", team: "", owner: "", sbom: "", clone: "", branch: "", php: "", sapi: "", os: ""}
+	if rname != "" {
+		declared = repo_entry(a, rname)
+		repo = declared.path
+		if sbomf == "" {
+			sbomf = declared.sbom
+		}
+	}
+	k, _, _ := stat(repo)
+	if k != 2 {
+		eprintln("guet: repo is not a directory: " + repo)
+		exit(2)
+	}
+	ids := cve_ids(text)
+	gather(repo)
+	if rname != "" {
+		apply_declared(declared)
+	}
+	if sbomf != "" {
+		sbom_file(".", sbomf)
+	}
+	for _, w := range F_sbomwarn {
+		eprintln("guet: " + w)
+	}
+	results := []Res{}
+	code := 0
+	for _, id := range ids {
+		r := evaluate(id)
+		results = append(results, r)
+		if r.verdict == "AFFECTED" {
+			code = 90
+		} else if r.verdict == "LIKELY" && code == 0 {
+			code = 91
+		}
+	}
+	sum := str(len(ids)) + " CVE(s) evaluated"
+	o := Out{guet: VERSION, repo: repo, cves: len(ids), summary: sum, results: results, exit: code}
+	if asText {
+		text_out(o)
+	} else {
+		println(json(o))
+	}
+	exit(code)
+}
+
+func main() {
+	a := args()
+	RULES_DIR = opt(a, "--rules-dir")
+	if RULES_DIR == "" {
+		RULES_DIR = env("GUET_RULES_DIR")
+	}
+	if len(a) < 2 {
+		usage("missing command")
+	}
+	if a[1] == "ask" {
+		ask(a)
+	} else if a[1] == "scan" {
+		scan(a)
+	} else if a[1] == "rules" {
+		rules_cmd(a)
+	} else if a[1] == "inventory" {
+		repo := opt(a, "--repo")
+		if repo == "" && opt(a, "--repo-name") == "" {
+			usage("--repo or --repo-name is required")
+		}
+		isb := opt(a, "--sbom")
+		inv := Repo{name: "", path: "", team: "", owner: "", sbom: "", clone: "", branch: "", php: "", sapi: "", os: ""}
+		if opt(a, "--repo-name") != "" {
+			inv = repo_entry(a, opt(a, "--repo-name"))
+			repo = inv.path
+			if isb == "" {
+				isb = inv.sbom
+			}
+		}
+		gather(repo)
+		if inv.name != "" {
+			apply_declared(inv)
+		}
+		if isb != "" {
+			sbom_file(".", isb)
+		}
+		for _, w := range F_sbomwarn {
+			eprintln("guet: " + w)
+		}
+		if F_sbomn > 0 || len(keys(F_sbomother)) > 0 {
+			other := []string{}
+			for _, k := range sort(keys(F_sbomother)) {
+				other = append(other, k+"="+str(F_sbomother[k]))
+			}
+			eprintln("guet: sbom: " + str(F_sbomn) + " components mapped to guet ecosystems; not covered: " + join(other, " "))
+		}
+		eco := opt(a, "--eco")
+		rows := []Inst{}
+		for _, it := range F_inst {
+			if eco == "" || it.eco == eco {
+				rows = append(rows, it)
+			}
+		}
+		println(json(rows))
+	} else if a[1] == "semver" && len(a) > 3 {
+		if len(a) > 4 {
+			VER_SCHEME = a[4]
+		}
+		println("{\"version\":\"" + a[2] + "\",\"range\":\"" + a[3] + "\",\"match\":\"" + range_match(a[2], a[3]) + "\"}")
+	} else if a[1] == "sweep" {
+		sweep_cmd(a)
+	} else if a[1] == "dashboard" {
+		dashboard_cmd(a)
+	} else if a[1] == "approvals" {
+		approvals_cmd(a)
+	} else if a[1] == "links" {
+		links_cmd(a)
+	} else if a[1] == "scans" {
+		scans_cmd(a)
+	} else if a[1] == "triage" {
+		triage_cmd(a)
+	} else if a[1] == "feeds" {
+		feeds_cmd(a)
+	} else if a[1] == "guide" || a[1] == "help-json" {
+		println(guide())
+	} else if a[1] == "--version" || a[1] == "version" {
+		println("guet " + VERSION)
+	} else {
+		usage("unknown command " + a[1])
+	}
+}

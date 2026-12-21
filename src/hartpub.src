@@ -1,0 +1,72 @@
+// hartpub.src — `guet dashboard publish`: push the live dashboard to hart natively (template once, then data).
+// The read key comes from GUET_HART_KEY or GUET_HART_KEY_FILE, never from argv, and is never printed.
+func hart_post(base, pathq, ctype, key, okey, body) {
+	hdr := []string{"content-type: " + ctype, "X-Hart-Read-Key: " + key}
+	if okey != "" {
+		hdr = append(hdr, "Authorization: Bearer "+okey)
+	}
+	st, b, e := http_request("POST", base+pathq, hdr, body)
+	if e != "" || st < 200 || st > 299 || !contains(b, "\"ok\":true") {
+		return "hart refused (status " + str(st) + "): " + cut_text(replace(b, key, "***"), 120) + replace(e, key, "***")
+	}
+	return ""
+}
+
+func url_enc(s) {
+	return replace(replace(s, "/", "%2F"), " ", "%20")
+}
+
+func dashboard_publish(a) {
+	owner := opt(a, "--owner")
+	if owner == "" {
+		owner = env("GUET_HART_OWNER")
+	}
+	art := opt(a, "--artifact")
+	if art == "" {
+		art = env("GUET_HART_ARTIFACT")
+	}
+	if art == "" {
+		art = "findings"
+	}
+	base := opt(a, "--url")
+	if base == "" {
+		base = env("GUET_HART_URL")
+	}
+	if base == "" {
+		eprintln("guet: set GUET_HART_URL (or --url) to your hart instance")
+		exit(2)
+	}
+	key := secret("GUET_HART_KEY")
+	okey := secret("GUET_HART_OWNER_KEY")
+	sd := opt(a, "--state-dir")
+	if sd == "" {
+		sd = env("GUET_STATE_DIR")
+	}
+	if owner == "" || key == "" || sd == "" {
+		println("{\"success\":false,\"error\":\"dashboard publish needs --owner (or GUET_HART_OWNER), a key (GUET_HART_KEY or GUET_HART_KEY_FILE) and --state-dir\"}")
+		exit(1)
+	}
+	id := owner + "/" + art
+	tpl := dash_template()
+	sum := sha256(tpl)
+	shafile := sd + "/hart.tplsha"
+	published := false
+	if has_flag(a, "--republish") || trim(read_file(shafile)) != sum {
+		e := hart_post(base, "/v1/publish?format=html&owner="+url_enc(owner)+"&artifact="+url_enc(art)+"&visibility=private&read_key="+url_enc(key)+"&live=1", "text/html; charset=utf-8", key, okey, tpl)
+		if e != "" {
+			println("{\"success\":false,\"error\":" + json_quote(e) + "}")
+			exit(1)
+		}
+		hart_post(base, "/v1/fresh?id="+url_enc(id)+"&ttl=129600", "text/plain", key, okey, "")
+		write_file(shafile, sum)
+		published = true
+	}
+	data := json(dash_data(a))
+	e2 := hart_post(base, "/v1/data?id="+url_enc(id), "application/json", key, okey, data)
+	if e2 != "" {
+		println("{\"success\":false,\"error\":" + json_quote(e2) + "}")
+		exit(1)
+	}
+	println("{\"success\":true,\"published_template\":" + tf(published) + ",\"data_bytes\":" + str(len(data)) + ",\"url\":" + json_quote(base+"/a/"+id) + "}")
+	exit(0)
+}

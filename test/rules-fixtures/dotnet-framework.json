@@ -1,0 +1,40 @@
+{
+  "product": "dotnet",
+  "cve": "CVE-2099-0300",
+  "title": "Example: remote code execution in a .NET Framework web stack (test fixture, not a real advisory)",
+  "fix": "Install the vendor security update for .NET Framework on the Windows server",
+  "mitigations": [
+    "install the vendor update on every Windows server that runs IIS/ASP.NET",
+    "until patched, restrict network access to the site"
+  ],
+  "conditions": [
+    {
+      "kind": "match",
+      "name": "project targets .NET Framework 3.5 or 4.6.2-4.8.1 (affected releases)",
+      "pattern": "(TargetFrameworkVersion>[[:space:]]*v(3\\.5|4\\.(6\\.2|7|7\\.1|7\\.2|8|8\\.1))[[:space:]]*<|<TargetFramework>[[:space:]]*net(35|462|47|471|472|48|481)[[:space:]]*<|targetFramework=\"(3\\.5|4\\.(6\\.2|7|7\\.1|7\\.2|8|8\\.1))\")",
+      "exts": [
+        "csproj",
+        "config"
+      ],
+      "nofiles": "false"
+    },
+    {
+      "kind": "match",
+      "name": "served by IIS / ASP.NET (web.config or ASP.NET pages)",
+      "pattern": "(<system\\.web[ >]|<system\\.webServer[ >]|<%@[[:space:]]*(Page|Application|WebService|Control))",
+      "exts": [
+        "config",
+        "aspx",
+        "asmx",
+        "asax"
+      ],
+      "nofiles": "false"
+    },
+    {
+      "kind": "fact_is",
+      "key": "os",
+      "value": "windows",
+      "name": "runs on a Windows server (IIS is Windows only)"
+    }
+  ]
+}

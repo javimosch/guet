@@ -1,0 +1,25 @@
+lockfileVersion: 5.4
+
+specifiers:
+  react-dom: 17.0.2
+
+dependencies:
+  react-dom: 17.0.2_react@17.0.2
+
+packages:
+
+  /react-dom/17.0.2_react@17.0.2:
+    resolution: {integrity: sha512-aa}
+    peerDependencies:
+      react: 17.0.2
+    dev: false
+
+  /@scope/pkg/1.2.3:
+    resolution: {integrity: sha512-bb}
+    dev: true
+
+  github.com/user/repo/abc123:
+    resolution: {tarball: https://codeload.github.com/user/repo/tar.gz/abc123}
+    name: repo
+    version: 1.0.0
+    dev: false

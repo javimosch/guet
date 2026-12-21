@@ -1,0 +1,709 @@
+// triage.src — M4: findings ledger, SLA clocks, triage decisions.
+// Two writers, never the same file: scans write the LEDGER (machine facts: first seen, verdict, fixed); humans write
+// immutable DECISION files under triage/ (ack / accept-risk / reopen). Every view folds ledger + decisions, so a sweep
+// that runs while a human triages can never overwrite a decision. A finding only becomes FIXED when a later scan
+// returns NOT AFFECTED / NOT REACHABLE for it (re-scan-after-fix confirmation), never because someone says so.
+type LEnt struct {
+	repo          string
+	cve           string
+	team          string
+	owner         string
+	verdict       string
+	severity      string
+	title         string
+	reason        string
+	epss          string
+	fixed_verdict string
+	kev           bool
+	first_seen    int
+	last_seen     int
+	affected_since int
+	fixed_at      int
+	reopened      int
+	breach_at     int
+	soon_at       int
+	expiry_at     int
+	trace         string
+	repo_url      string
+	dev_only      bool
+}
+
+type Hist struct {
+	ts       int
+	open     int
+	breached int
+	accepted int
+	affected int
+	likely   int
+}
+
+type Ledger struct {
+	version int
+	updated int
+	entries []LEnt
+	history []Hist
+}
+
+type Dec struct {
+	id     string
+	ts     int
+	action string
+	repo   string
+	cve    string
+	by     string
+	reason string
+	until  int
+	eta    int
+}
+
+type Pol struct {
+	kev      int
+	critical int
+	high     int
+	medium   int
+	low      int
+	likely   int
+	warn     int
+	escalate int
+}
+
+type Obs struct {
+	repo     string
+	cve      string
+	team     string
+	owner    string
+	verdict  string
+	severity string
+	title    string
+	reason   string
+	epss     string
+	kev      bool
+	trace    string
+	repo_url string
+	dev_only bool
+}
+
+type DL struct {
+	team string
+	text string
+}
+
+type Row struct {
+	repo        string
+	cve         string
+	team        string
+	owner       string
+	verdict     string
+	severity    string
+	kev         bool
+	status      string
+	title       string
+	first_seen  string
+	age_days    int
+	due         string
+	days_over   int
+	breached    bool
+	by          string
+	reason      string
+	eta         string
+	until       string
+}
+
+func pol_default() {
+	return Pol{kev: 2, critical: 7, high: 14, medium: 30, low: 90, likely: 14, warn: 2, escalate: 7}
+}
+
+func load_pol(path) {
+	p := pol_default()
+	if path == "" {
+		return p
+	}
+	d := read_file(path)
+	if d == "" || !json_valid(d) {
+		return p
+	}
+	u := parse(d, Pol{})
+	if u.kev > 0 {
+		p.kev = u.kev
+	}
+	if u.critical > 0 {
+		p.critical = u.critical
+	}
+	if u.high > 0 {
+		p.high = u.high
+	}
+	if u.medium > 0 {
+		p.medium = u.medium
+	}
+	if u.low > 0 {
+		p.low = u.low
+	}
+	if u.likely > 0 {
+		p.likely = u.likely
+	}
+	if u.warn > 0 {
+		p.warn = u.warn
+	}
+	if u.escalate > 0 {
+		p.escalate = u.escalate
+	}
+	return p
+}
+
+// ---------- dates (UTC, no timezone surprises) ----------
+func days_from_civil(y0, m, d) {
+	y := y0
+	if m <= 2 {
+		y = y - 1
+	}
+	era := y / 400
+	yoe := y - era*400
+	mp := m + 9
+	if m > 2 {
+		mp = m - 3
+	}
+	doy := (153*mp+2)/5 + d - 1
+	doe := yoe*365 + yoe/4 - yoe/100 + doy
+	return era*146097 + doe - 719468
+}
+
+func parse_date(s) {
+	g := regex_groups(trim(s), "^([0-9]{4})-([0-9]{2})-([0-9]{2})$")
+	if len(g) < 4 {
+		return 0
+	}
+	return days_from_civil(parse_int(g[1]), parse_int(g[2]), parse_int(g[3])) * 86400
+}
+
+func fmt_date(ts) {
+	if ts <= 0 {
+		return ""
+	}
+	return time_format_utc(ts, "%F")
+}
+
+func the_now(a) {
+	v := opt(a, "--now")
+	if v == "" {
+		v = env("GUET_NOW")
+	}
+	if v != "" {
+		return parse_int(v)
+	}
+	return now()
+}
+
+// ---------- policy / ledger / decisions ----------
+func ent_days(pol, e) {
+	if e.verdict == "LIKELY" {
+		return pol.likely
+	}
+	if e.kev {
+		return pol.kev
+	}
+	if e.severity == "critical" {
+		return pol.critical
+	}
+	if e.severity == "high" {
+		return pol.high
+	}
+	if e.severity == "low" {
+		return pol.low
+	}
+	return pol.medium
+}
+
+func ent_due(pol, e) {
+	base := e.first_seen
+	if e.verdict == "AFFECTED" && e.affected_since > 0 {
+		base = e.affected_since
+	}
+	return base + ent_days(pol, e)*86400
+}
+
+func load_ledger(path) {
+	if path == "" {
+		return Ledger{version: 1, updated: 0, entries: []LEnt{}, history: []Hist{}}
+	}
+	d := read_file(path)
+	if d == "" || !json_valid(d) {
+		return Ledger{version: 1, updated: 0, entries: []LEnt{}, history: []Hist{}}
+	}
+	return parse(d, Ledger{})
+}
+
+func load_decs(dir) {
+	m := make(map[string]Dec)
+	if dir == "" || stat_kind(dir) != 2 {
+		return m
+	}
+	for _, n := range sort(list_dir(dir)) {
+		if !has_suffix(n, ".json") {
+			continue
+		}
+		d := read_file(dir + "/" + n)
+		if !json_valid(d) {
+			continue
+		}
+		x := parse(d, Dec{})
+		if x.repo == "" || x.cve == "" || x.ts <= 0 {
+			continue
+		}
+		k := x.repo + "|" + x.cve
+		if !has(m, k) || x.ts >= m[k].ts {
+			m[k] = x
+		}
+	}
+	return m
+}
+
+// eff_status: fixed | open | acked | accepted | expired (an accept-risk whose date has passed)
+func eff_status(e, decs, now) {
+	if e.fixed_at > 0 {
+		return "fixed"
+	}
+	k := e.repo + "|" + e.cve
+	if !has(decs, k) {
+		return "open"
+	}
+	d := decs[k]
+	if d.ts < e.first_seen {
+		return "open"
+	}
+	if d.action == "ack" {
+		return "acked"
+	}
+	if d.action == "accept" {
+		if d.until > now {
+			return "accepted"
+		}
+		return "expired"
+	}
+	return "open"
+}
+
+func led_index(l, repo, cve) {
+	for i, e := range l.entries {
+		if e.repo == repo && e.cve == cve {
+			return i
+		}
+	}
+	return -1
+}
+
+func is_open_verdict(v) {
+	return v == "AFFECTED" || v == "LIKELY"
+}
+
+// triage_apply folds this run's observations into the ledger and raises SLA events. Returns the new ledger,
+// event lines (NDJSON), digest lines, counts, and the set of keys whose risk is currently accepted.
+type TRes struct {
+	led      Ledger
+	events   []string
+	digest   []DL
+	accepted map[string]bool
+	open     int
+	breached int
+	soon     int
+	nacc     int
+	fixed    int
+	reopened int
+}
+
+func triage_apply(led, obs, decs, pol, now) {
+	r := TRes{led: led, events: []string{}, digest: []DL{}, accepted: make(map[string]bool), open: 0, breached: 0, soon: 0, nacc: 0, fixed: 0, reopened: 0}
+	for _, o := range obs {
+		i := led_index(r.led, o.repo, o.cve)
+		if is_open_verdict(o.verdict) {
+			if i < 0 {
+				r.led.entries = append(r.led.entries, LEnt{repo: o.repo, cve: o.cve, first_seen: now, last_seen: now})
+				i = len(r.led.entries) - 1
+			} else if r.led.entries[i].fixed_at > 0 {
+				r.led.entries[i].reopened = r.led.entries[i].reopened + 1
+				r.led.entries[i].first_seen = now
+				r.led.entries[i].affected_since = 0
+				r.led.entries[i].fixed_at = 0
+				r.led.entries[i].fixed_verdict = ""
+				r.led.entries[i].breach_at = 0
+				r.led.entries[i].soon_at = 0
+				r.led.entries[i].expiry_at = 0
+				r.reopened = r.reopened + 1
+				r.events = append(r.events, "{\"event\":\"reopened\",\"repo\":\""+o.repo+"\",\"cve\":\""+o.cve+"\",\"team\":\""+o.team+"\"}")
+				r.digest = append(r.digest, DL{team: o.team, text: "- REOPENED " + o.repo + " " + o.cve + ": it was confirmed fixed, and is " + o.verdict + " again"})
+			}
+			e := r.led.entries[i]
+			e.last_seen = now
+			if o.verdict == "AFFECTED" && e.affected_since == 0 {
+				e.affected_since = now
+			}
+			e.verdict = o.verdict
+			e.team = o.team
+			e.owner = o.owner
+			e.severity = o.severity
+			e.title = o.title
+			e.reason = o.reason
+			e.epss = o.epss
+			e.kev = o.kev
+			e.trace = o.trace
+			e.repo_url = o.repo_url
+			e.dev_only = o.dev_only
+			r.led.entries[i] = e
+		} else if i >= 0 && r.led.entries[i].fixed_at == 0 {
+			e := r.led.entries[i]
+			e.fixed_at = now
+			e.fixed_verdict = o.verdict
+			r.led.entries[i] = e
+			r.fixed = r.fixed + 1
+			mttr := (now - e.first_seen) / 86400
+			r.events = append(r.events, "{\"event\":\"fixed\",\"repo\":\""+o.repo+"\",\"cve\":\""+o.cve+"\",\"team\":\""+o.team+"\",\"now\":\""+o.verdict+"\",\"mttr_days\":"+str(mttr)+"}")
+			r.digest = append(r.digest, DL{team: o.team, text: "- FIXED " + o.repo + " " + o.cve + " after " + str(mttr) + " day(s) (confirmed by scan: " + o.verdict + ")"})
+		}
+	}
+	// SLA evaluation for every entry observed in this run that is still open
+	seen := make(map[string]bool)
+	for _, o := range obs {
+		seen[o.repo+"|"+o.cve] = true
+	}
+	for i, e := range r.led.entries {
+		if !seen[e.repo+"|"+e.cve] || e.fixed_at > 0 {
+			continue
+		}
+		st := eff_status(e, decs, now)
+		due := ent_due(pol, e)
+		who := e.repo + " " + e.cve + " (" + e.verdict + ", " + sev_label(e) + ")"
+		if st == "accepted" {
+			r.nacc = r.nacc + 1
+			r.accepted[e.repo+"|"+e.cve] = true
+			continue
+		}
+		r.open = r.open + 1
+		if st == "expired" && e.expiry_at == 0 {
+			e.expiry_at = now
+			r.events = append(r.events, "{\"event\":\"sla\",\"state\":\"acceptance_expired\",\"repo\":\""+e.repo+"\",\"cve\":\""+e.cve+"\",\"team\":\""+e.team+"\"}")
+			r.digest = append(r.digest, DL{team: e.team, text: "- ACCEPTANCE EXPIRED " + who + ": the risk acceptance ran out, the clock is running again"})
+		}
+		if now > due {
+			r.breached = r.breached + 1
+			if e.breach_at == 0 || now-e.breach_at >= pol.escalate*86400 {
+				e.breach_at = now
+				over := (now - due) / 86400
+				r.events = append(r.events, "{\"event\":\"sla\",\"state\":\"breached\",\"repo\":\""+e.repo+"\",\"cve\":\""+e.cve+"\",\"team\":\""+e.team+"\",\"owner\":\""+e.owner+"\",\"due\":\""+fmt_date(due)+"\",\"days_over\":"+str(over)+"}")
+				own := ""
+				if e.owner != "" {
+					own = " -> " + e.owner
+				}
+				r.digest = append(r.digest, DL{team: e.team, text: "- SLA BREACHED " + who + ": due " + fmt_date(due) + ", " + str(over) + " day(s) overdue [" + st + "]" + own})
+			}
+		} else if due-now <= pol.warn*86400 && e.soon_at == 0 {
+			e.soon_at = now
+			r.soon = r.soon + 1
+			r.events = append(r.events, "{\"event\":\"sla\",\"state\":\"due_soon\",\"repo\":\""+e.repo+"\",\"cve\":\""+e.cve+"\",\"team\":\""+e.team+"\",\"due\":\""+fmt_date(due)+"\"}")
+			r.digest = append(r.digest, DL{team: e.team, text: "- DUE SOON " + who + ": due " + fmt_date(due)})
+		}
+		r.led.entries[i] = e
+	}
+	r.led.updated = now
+	na := 0
+	nl := 0
+	for _, o := range obs {
+		if o.verdict == "AFFECTED" {
+			na = na + 1
+		} else if o.verdict == "LIKELY" {
+			nl = nl + 1
+		}
+	}
+	h := append(r.led.history, Hist{ts: now, open: r.open, breached: r.breached, accepted: r.nacc, affected: na, likely: nl})
+	if len(h) > 180 {
+		h = h[len(h)-180 : len(h)]
+	}
+	r.led.history = h
+	return r
+}
+
+func sev_label(e) {
+	if e.verdict == "LIKELY" {
+		return "verify"
+	}
+	if e.kev {
+		return "KEV"
+	}
+	if e.severity == "" {
+		return "medium"
+	}
+	return e.severity
+}
+
+func render_digest(dl) {
+	grouped := false
+	for _, x := range dl {
+		if x.team != "" {
+			grouped = true
+		}
+	}
+	lines := []string{}
+	if !grouped {
+		for _, x := range dl {
+			lines = append(lines, x.text)
+		}
+		return join(lines, "\n")
+	}
+	teams := []string{}
+	for _, x := range dl {
+		teams = add_unique(teams, x.team)
+	}
+	for _, t := range teams {
+		head := t
+		if head == "" {
+			head = "all teams"
+		}
+		lines = append(lines, "### "+head)
+		for _, x := range dl {
+			if x.team == t {
+				lines = append(lines, x.text)
+			}
+		}
+	}
+	return join(lines, "\n")
+}
+
+func write_team_digests(dir, dl) {
+	mkdir(dir)
+	teams := []string{}
+	for _, x := range dl {
+		teams = add_unique(teams, x.team)
+	}
+	for _, t := range teams {
+		name := t
+		if name == "" {
+			name = "_global"
+		}
+		name = regex_replace(name, "[^A-Za-z0-9._-]", "_")
+		lines := []string{}
+		for _, x := range dl {
+			if x.team == t {
+				lines = append(lines, x.text)
+			}
+		}
+		write_file(dir+"/"+name+".md", join(lines, "\n")+"\n")
+	}
+}
+
+// ---------- the `guet triage` command ----------
+func triage_paths(a) {
+	sd := opt(a, "--state-dir")
+	if sd == "" {
+		sd = env("GUET_STATE_DIR")
+	}
+	led := opt(a, "--ledger")
+	if led == "" && sd != "" {
+		led = sd + "/ledger.json"
+	}
+	td := opt(a, "--triage-dir")
+	if td == "" && sd != "" {
+		td = sd + "/triage"
+	}
+	sla := opt(a, "--sla-file")
+	if sla == "" && sd != "" {
+		sla = sd + "/sla.json"
+	}
+	return led, td, sla
+}
+
+func write_dec(td, d) {
+	mkdir(td)
+	nm := regex_replace(d.repo+"-"+d.cve, "[^A-Za-z0-9._-]", "_")
+	write_file(td+"/"+str(now_ms())+"-"+d.action+"-"+nm+".json", json(d))
+}
+
+func triage_rows(led, decs, pol, now) {
+	rows := []Row{}
+	for _, e := range led.entries {
+		st := eff_status(e, decs, now)
+		due := ent_due(pol, e)
+		d := Dec{id: "", ts: 0, action: "", repo: "", cve: "", by: "", reason: "", until: 0, eta: 0}
+		k := e.repo + "|" + e.cve
+		if has(decs, k) && decs[k].ts >= e.first_seen {
+			d = decs[k]
+		}
+		over := 0
+		br := false
+		if st != "fixed" && st != "accepted" && now > due {
+			br = true
+			over = (now - due) / 86400
+		}
+		rows = append(rows, Row{repo: e.repo, cve: e.cve, team: e.team, owner: e.owner, verdict: e.verdict, severity: e.severity, kev: e.kev, status: st, title: e.title, first_seen: fmt_date(e.first_seen), age_days: (now - e.first_seen) / 86400, due: fmt_date(due), days_over: over, breached: br, by: d.by, reason: d.reason, eta: fmt_date(d.eta), until: fmt_date(d.until)})
+	}
+	return rows
+}
+
+func triage_cmd(a) {
+	sub := ""
+	if len(a) > 2 {
+		sub = a[2]
+	}
+	led, td, slaf := triage_paths(a)
+	now := the_now(a)
+	pol := load_pol(slaf)
+	if sub == "ack" || sub == "accept" || sub == "reopen" {
+		if len(a) < 5 {
+			usage("triage " + sub + " REPO CVE --by NAME ...")
+		}
+		repo := a[3]
+		cve := a[4]
+		by := opt(a, "--by")
+		if by == "" {
+			usage("--by NAME is required")
+		}
+		if td == "" {
+			usage("--state-dir (or GUET_STATE_DIR / --triage-dir) is required")
+		}
+		l := load_ledger(led)
+		i := led_index(l, repo, cve)
+		if i < 0 || l.entries[i].fixed_at > 0 {
+			eprintln("guet: no open finding " + repo + " " + cve + " in the ledger (run a scan first, or it is already fixed)")
+			exit(1)
+		}
+		d := Dec{id: str(now_ms()), ts: now, action: sub, repo: repo, cve: cve, by: by, reason: opt(a, "--reason"), until: 0, eta: 0}
+		if sub == "accept" {
+			if env("GUET_NO_APPROVE") == "1" {
+				eprintln("guet: accept-risk is disabled in this environment (GUET_NO_APPROVE=1): a human must accept a risk")
+				exit(3)
+			}
+			if trim(d.reason) == "" {
+				usage("accept needs --reason (why is this acceptable?)")
+			}
+			d.until = parse_date(opt(a, "--until"))
+			if d.until <= now {
+				usage("accept needs --until YYYY-MM-DD in the future")
+			}
+			if d.until > now+366*86400 {
+				eprintln("guet: a risk can be accepted for at most 365 days; renew it instead")
+				exit(2)
+			}
+		}
+		if sub == "ack" && opt(a, "--eta") != "" {
+			d.eta = parse_date(opt(a, "--eta"))
+		}
+		write_dec(td, d)
+		println(json(d))
+		exit(0)
+	}
+	if sub == "log" {
+		// every decision file, newest first: who acknowledged / accepted / reopened what, with the reason and the date
+		all := []Dec{}
+		if td != "" && stat_kind(td) == 2 {
+			for _, n := range sort(list_dir(td)) {
+				if !has_suffix(n, ".json") {
+					continue
+				}
+				dtxt := read_file(td + "/" + n)
+				if !json_valid(dtxt) {
+					continue
+				}
+				x := parse(dtxt, Dec{})
+				if x.repo != "" && x.cve != "" && x.ts > 0 {
+					all = append(all, x)
+				}
+			}
+		}
+		all = sort_by(all, func(p, q) { return p.ts > q.ts || (p.ts == q.ts && p.id > q.id) })
+		lim := int_opt(a, "--limit", "GUET_TRIAGE_LIMIT", 100)
+		lout := []Dec{}
+		for _, x := range all {
+			if len(lout) >= lim {
+				break
+			}
+			lout = append(lout, x)
+		}
+		println(json(lout))
+		exit(0)
+	}
+	decs := load_decs(td)
+	l2 := load_ledger(led)
+	rows := triage_rows(l2, decs, pol, now)
+	if sub == "list" || sub == "" || sub == "show" {
+		want := opt(a, "--status")
+		team := opt(a, "--team")
+		out := []Row{}
+		for _, r := range rows {
+			if want == "breached" && !r.breached {
+				continue
+			}
+			if want != "" && want != "breached" && r.status != want {
+				continue
+			}
+			if want == "" && r.status == "fixed" && !has_flag(a, "--all") {
+				continue
+			}
+			if team != "" && r.team != team {
+				continue
+			}
+			if sub == "show" && len(a) > 4 && (r.repo != a[3] || r.cve != a[4]) {
+				continue
+			}
+			out = append(out, r)
+		}
+		println(json(out))
+		exit(0)
+	}
+	if sub == "sla" {
+		open := 0
+		br := 0
+		acc := 0
+		ack := 0
+		fx := 0
+		due_soon := 0
+		oldest := 0
+		sum := 0
+		teams := []string{}
+		for _, r := range rows {
+			teams = add_unique(teams, r.team)
+		}
+		type_rows := []string{}
+		for _, r := range rows {
+			if r.status == "fixed" {
+				fx = fx + 1
+			} else if r.status == "accepted" {
+				acc = acc + 1
+			} else {
+				open = open + 1
+				if r.status == "acked" {
+					ack = ack + 1
+				}
+				if r.breached {
+					br = br + 1
+				} else if parse_date(r.due)-now <= pol.warn*86400 {
+					due_soon = due_soon + 1
+				}
+				if r.age_days > oldest {
+					oldest = r.age_days
+				}
+			}
+		}
+		for _, e := range l2.entries {
+			if e.fixed_at > 0 {
+				sum = sum + (e.fixed_at-e.first_seen)/86400
+			}
+		}
+		mttr := 0
+		if fx > 0 {
+			mttr = sum / fx
+		}
+		for _, t := range teams {
+			o := 0
+			b := 0
+			for _, r := range rows {
+				if r.team == t && r.status != "fixed" && r.status != "accepted" {
+					o = o + 1
+					if r.breached {
+						b = b + 1
+					}
+				}
+			}
+			type_rows = append(type_rows, "{\"team\":\""+t+"\",\"open\":"+str(o)+",\"breached\":"+str(b)+"}")
+		}
+		println("{\"open\":" + str(open) + ",\"breached\":" + str(br) + ",\"due_soon\":" + str(due_soon) + ",\"acked\":" + str(ack) + ",\"accepted\":" + str(acc) + ",\"fixed\":" + str(fx) + ",\"mttr_days\":" + str(mttr) + ",\"oldest_open_days\":" + str(oldest) + ",\"by_team\":[" + join(type_rows, ",") + "]}")
+		exit(0)
+	}
+	usage("triage subcommands: ack | accept | reopen | list [--status S --team T --all] | show REPO CVE | sla")
+}

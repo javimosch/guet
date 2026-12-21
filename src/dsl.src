@@ -1,0 +1,700 @@
+// dsl.src — the rule format (JSON) and its deterministic interpreter.
+// A rule is DATA: an LLM may draft one, a human approves it, guet evaluates it. No code, no scripting.
+type PkgSpec struct {
+	name     string
+	affected string
+}
+
+type CondDef struct {
+	packages []PkgSpec
+	kind   string
+	name    string
+	key     string
+	value   string
+	op      string
+	fixed   string
+	since   string
+	pattern string
+	unless  string
+	absent  string
+	nofiles string
+	exts    []string
+}
+
+type Rule struct {
+	cve          string
+	title        string
+	fix          string
+	product      string
+	mitigations  []string
+	conditions   []CondDef
+	source       string
+	proposed_by  string
+	proposed_at  int
+	approved_by  string
+	approved_at  int
+	reject_note  string
+}
+
+type Cond struct {
+	kind   string
+	name   string
+	status string
+	detail string
+	ev     []Ev
+	devonly bool
+}
+
+type Res struct {
+	cve     string
+	title   string
+	verdict string
+	reason  string
+	state   string
+	conds   []Cond
+	mitig   []string
+	fix     string
+	devonly bool
+}
+
+func mk(kind, name, status, detail, evs) {
+	return Cond{kind: kind, name: name, status: status, detail: detail, ev: evs}
+}
+
+func tf(b) {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+func fact(key) {
+	if key == "sapi" {
+		return F_sapi, F_sapiev
+	}
+	if key == "os" {
+		return F_os, F_osev
+	}
+	if key == "charset" {
+		return F_charset, F_charsetev
+	}
+	return "", []Ev{}
+}
+
+func c_version(d) {
+	fixes := split(d.fixed, ",")
+	nm := "php version in affected range (< " + join(fixes, " / ") + ")"
+	if d.name != "" {
+		nm = d.name
+	}
+	if d.since != "" {
+		// the component only exists from this release on (e.g. the JIT in php 8.0): an older branch cannot be affected
+		cur, cev := F_phpver, F_phpev
+		if cur == "" {
+			cur, cev = F_phpbranch, F_phpbev
+		}
+		cp := split(cur, ".")
+		sp := split(d.since, ".")
+		if cur != "" && len(cp) >= 2 && vcmp_branch(cp[0]+"."+cp[1], sp[0]+"."+sp[1]) < 0 {
+			return mk("version_lt", nm, "false", "php "+cur+" predates "+d.since+", where this component was introduced", cev)
+		}
+	}
+	if F_phpver == "" && F_phpbranch != "" {
+		eol := ""
+		fb := split(split(fixes[0], ",")[0], ".")
+		if len(fb) >= 2 && vcmp_branch(F_phpbranch, fb[0]+"."+fb[1]) < 0 {
+			eol = "; this branch is older than every branch the advisory fixes, so it is end of life: no fix will be released for it"
+		}
+		return mk("version_lt", nm, "unknown", "php branch "+F_phpbranch+" (from the Dockerfile's packages), patch level unknown; the advisory states fixes only for "+join(fixes, ", ")+eol, F_phpbev)
+	}
+	if F_phpver == "" {
+		return mk("version_lt", nm, "unknown", "php version not found (no Dockerfile FROM php:X.Y.Z or apt php package, composer platform, SBOM or hint)", []Ev{})
+	}
+	q := split(F_phpver, ".")
+	for _, fx := range fixes {
+		p := split(trim(fx), ".")
+		if q[0]+"."+q[1] == p[0]+"."+p[1] {
+			if parse_int(q[2]) < parse_int(p[2]) {
+				return mk("version_lt", nm, "true", "php "+F_phpver+" < "+trim(fx), F_phpev)
+			}
+			return mk("version_lt", nm, "false", "php "+F_phpver+" >= "+trim(fx), F_phpev)
+		}
+	}
+	return mk("version_lt", nm, "unknown", "php "+F_phpver+": this advisory states fixes only for "+join(fixes, ", ")+"; check the changelog of branch "+q[0]+"."+q[1], F_phpev)
+}
+
+// vcmp_branch compares "5.6" with "8.2" numerically.
+func vcmp_branch(a, b) {
+	x := split(a, ".")
+	y := split(b, ".")
+	if parse_int(x[0]) != parse_int(y[0]) {
+		if parse_int(x[0]) < parse_int(y[0]) {
+			return -1
+		}
+		return 1
+	}
+	if parse_int(x[1]) < parse_int(y[1]) {
+		return -1
+	}
+	if parse_int(x[1]) > parse_int(y[1]) {
+		return 1
+	}
+	return 0
+}
+
+func in_set(v, set) {
+	for _, x := range split(set, "|") {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func c_fact(d, many) {
+	nm := d.name
+	if nm == "" {
+		nm = d.key + " is " + d.value
+	}
+	v, evs := fact(d.key)
+	if v == "" {
+		return mk(d.kind, nm, "unknown", d.key+" not determinable from the repo (no Dockerfile tag, conf or hint)", []Ev{})
+	}
+	ok := v == d.value
+	if many {
+		ok = in_set(v, d.value)
+	}
+	return mk(d.kind, nm, tf(ok), d.key+" = "+v, evs)
+}
+
+func c_ini(d) {
+	nm := d.name
+	if nm == "" {
+		nm = d.key + " (" + d.op + ")"
+	}
+	if !has(F_ini, d.key) {
+		return mk("ini", nm, "unknown", d.key+" not set in any ini in the repo", []Ev{})
+	}
+	v := F_ini[d.key]
+	e := []Ev{F_inie[d.key]}
+	if d.op == "on" {
+		return mk("ini", nm, tf(!in_set(v, "0|off|false|no|disable|disabled|none|")), d.key+" = "+v, e)
+	}
+	z := replace(replace(replace(v, "m", ""), "k", ""), "g", "")
+	return mk("ini", nm, tf(trim(z) != "" && trim(z) != "0"), d.key+" = "+v, e)
+}
+
+func c_match(d) {
+	hits := []Ev{}
+	n := 0
+	nrec := 0
+	recs := ""
+	scanned := 0
+	for _, p := range F_paths {
+		if !ext_in(base(p), d.exts) || file_size(p) > 3000000 {
+			continue
+		}
+		scanned = scanned + 1
+		// one file per arena: tens of thousands of files must not accumulate their text (machin frees loop allocations only at goroutine end)
+		arena {
+			for i, l := range split(read_file(p), "\n") {
+				if is_comment(l) {
+					continue
+				}
+				if regex_match(l, d.pattern) && (d.unless == "" || !regex_match(l, d.unless)) {
+					n = n + 1
+					if nrec < 5 {
+						nrec = nrec + 1
+						recs = escape(recs + rel(F_root, p) + "\t" + str(i+1) + "\t" + trim(l) + "\n")
+					}
+				}
+			}
+		}
+	}
+	for _, rec := range split(trim(recs), "\n") {
+		parts := split(rec, "\t")
+		if len(parts) >= 3 {
+			hits = append(hits, Ev{file: parts[0], line: parse_int(parts[1]), text: join(parts[2:], "\t")})
+		}
+	}
+	if n > 0 {
+		return mk("match", d.name, "true", str(n)+" match(es) in "+str(scanned)+" file(s)", hits)
+	}
+	if scanned == 0 && d.nofiles == "false" {
+		// the rule says these files are what makes a repository relevant: none at all means it is not (e.g. no .csproj/.config = not a .NET project)
+		return mk("match", d.name, "false", "no ."+join(d.exts, "/.")+" files in the repo: not applicable", []Ev{})
+	}
+	if scanned == 0 {
+		return mk("match", d.name, "unknown", "no ."+join(d.exts, "/.")+" files in the repo", []Ev{})
+	}
+	if d.absent == "unknown" {
+		return mk("match", d.name, "unknown", "none found in "+str(scanned)+" file(s); production config may not be in the repo", []Ev{})
+	}
+	return mk("match", d.name, "false", "0 matches in "+str(scanned)+" file(s) (literal text only)", []Ev{})
+}
+
+func vparse(v) {
+	s := trim(v)
+	if has_prefix(s, "v") || has_prefix(s, "V") {
+		s = substr(s, 1, len(s))
+	}
+	s = split(s, "+")[0]
+	pre := ""
+	if contains(s, "-") {
+		parts := split(s, "-")
+		s = parts[0]
+		pre = substr(trim(v), len(parts[0])+1, len(trim(v)))
+		if has_prefix(trim(v), "v") || has_prefix(trim(v), "V") {
+			pre = substr(trim(v), len(parts[0])+2, len(trim(v)))
+		}
+		pre = split(pre, "+")[0]
+	}
+	nums := []int{}
+	for _, x := range split(s, ".") {
+		if !regex_match(x, "^[0-9]+$") {
+			return nums, pre, false
+		}
+		nums = append(nums, parse_int(x))
+	}
+	return nums, pre, len(nums) > 0
+}
+
+func vcmp(a, b) {
+	if VER_SCHEME == "pep440" {
+		pc, pok := pcmp(a, b)
+		return pc, pok
+	}
+	if VER_SCHEME == "maven" {
+		mc, mok := mcmp(a, b)
+		return mc, mok
+	}
+	x, xp, xok := vparse(a)
+	y, yp, yok := vparse(b)
+	if !xok || !yok {
+		return 0, false
+	}
+	i := 0
+	for i < len(x) || i < len(y) {
+		xv := 0
+		yv := 0
+		if i < len(x) {
+			xv = x[i]
+		}
+		if i < len(y) {
+			yv = y[i]
+		}
+		if xv < yv {
+			return -1, true
+		}
+		if xv > yv {
+			return 1, true
+		}
+		i = i + 1
+	}
+	if xp == yp {
+		return 0, true
+	}
+	if xp == "" {
+		return 1, true
+	}
+	if yp == "" {
+		return -1, true
+	}
+	return pre_cmp(xp, yp), true
+}
+
+// semver 2.0 prerelease precedence: dot-separated identifiers, numeric < alphanumeric, shorter < longer
+func pre_cmp(a, b) {
+	x := split(a, ".")
+	y := split(b, ".")
+	i := 0
+	for i < len(x) && i < len(y) {
+		xn := regex_match(x[i], "^[0-9]+$")
+		yn := regex_match(y[i], "^[0-9]+$")
+		if xn && yn {
+			if parse_int(x[i]) != parse_int(y[i]) {
+				if parse_int(x[i]) < parse_int(y[i]) {
+					return -1
+				}
+				return 1
+			}
+		} else if xn {
+			return -1
+		} else if yn {
+			return 1
+		} else if x[i] != y[i] {
+			if x[i] < y[i] {
+				return -1
+			}
+			return 1
+		}
+		i = i + 1
+	}
+	if len(x) < len(y) {
+		return -1
+	}
+	if len(x) > len(y) {
+		return 1
+	}
+	return 0
+}
+
+func clause_ok(c) {
+	t := trim(c)
+	op := "="
+	for _, o := range []string{"<=", ">=", "!=", "<", ">", "="} {
+		if has_prefix(t, o) {
+			op = o
+			t = trim(substr(t, len(o), len(t)))
+			break
+		}
+	}
+	return op, t, v_ok(t)
+}
+
+// range_match -> "true" | "false" | "unknown". range: clauses joined by "," (AND), branches by "||" (OR).
+func range_match(v, rng) {
+	if !v_ok(v) {
+		return "unknown"
+	}
+	anyunk := false
+	for _, br := range split(rng, "||") {
+		allt := true
+		for _, cl := range split(br, ",") {
+			if trim(cl) == "" {
+				continue
+			}
+			op, t, ok := clause_ok(cl)
+			if !ok {
+				anyunk = true
+				allt = false
+				continue
+			}
+			c, _ := vcmp(v, t)
+			good := false
+			if op == "<" {
+				good = c < 0
+			} else if op == "<=" {
+				good = c <= 0
+			} else if op == ">" {
+				good = c > 0
+			} else if op == ">=" {
+				good = c >= 0
+			} else if op == "!=" {
+				good = c != 0
+			} else {
+				good = c == 0
+			}
+			if !good {
+				allt = false
+			}
+		}
+		if allt {
+			return "true"
+		}
+	}
+	if anyunk {
+		return "unknown"
+	}
+	return "false"
+}
+
+func range_valid(rng) {
+	if trim(rng) == "" {
+		return false
+	}
+	for _, br := range split(rng, "||") {
+		for _, cl := range split(br, ",") {
+			if trim(cl) == "" {
+				continue
+			}
+			_, _, ok := clause_ok(cl)
+			if !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+var CUR_ECO = "composer"
+
+func c_package(d) {
+	nm := d.name
+	if nm == "" {
+		nm = CUR_ECO + " package in affected range"
+	}
+	nlocks := F_locks
+	lockname := "composer.lock"
+	hasmf := F_cjson
+	if CUR_ECO == "npm" {
+		nlocks = F_npmlocks
+		lockname = "package-lock.json"
+		hasmf = F_pkgjson
+	}
+	if CUR_ECO == "maven" {
+		nlocks = F_javasrc
+		lockname = "pom.xml / build.gradle / gradle.lockfile"
+		hasmf = F_hasjava
+	}
+	if CUR_ECO == "go" {
+		nlocks = F_gomods
+		lockname = "go.mod"
+		hasmf = F_hasgo
+	}
+	if CUR_ECO == "pypi" {
+		nlocks = F_pyfiles
+		lockname = "requirements.txt / poetry.lock"
+		hasmf = F_pymf
+	}
+	if nlocks == 0 && !F_sbomeco[CUR_ECO] {
+		why := "no " + lockname + " in the repo: installed versions are not pinned"
+		if !hasmf {
+			why = "no manifest or " + lockname + " in the repo"
+		}
+		return mk("package_version", nm, "unknown", why, []Ev{})
+	}
+	hits := []Ev{}
+	unk := []Ev{}
+	devonly := false
+	for _, sp := range d.packages {
+		for _, it := range F_inst {
+			if it.eco != CUR_ECO || it.name != pkgnorm(CUR_ECO, sp.name) {
+				continue
+			}
+			e := Ev{file: it.file, line: it.line, text: it.name + " " + it.version}
+			if it.version == "" {
+				e.text = it.name + " (no pinned version)"
+			}
+			if it.note != "" {
+				e.text = e.text + " [" + it.note + "]"
+			}
+			m := range_match(it.version, sp.affected)
+			if m == "true" && it.dev {
+				devonly = true
+				unk = append(unk, e)
+			} else if m == "true" {
+				hits = append(hits, e)
+			} else if m == "unknown" {
+				unk = append(unk, e)
+			}
+		}
+	}
+	if len(hits) > 0 {
+		return mk("package_version", nm, "true", str(len(hits))+" installed package(s) in the affected range", hits)
+	}
+	if len(unk) > 0 {
+		why := "installed version unknown or not comparable (unpinned, replaced, or a dev branch)"
+		if devonly {
+			why = "affected version is only in dev dependencies (packages-dev, devDependencies, dev groups): exposed if dev dependencies are deployed"
+		}
+		dc := mk("package_version", nm, "unknown", why, unk)
+		dc.devonly = devonly
+		return dc
+	}
+	if !F_sbomeco[CUR_ECO] {
+		if CUR_ECO == "maven" && !(F_javalock > 0 && F_pom == 0) {
+			return mk("package_version", nm, "unknown", "not listed, but pom.xml / build.gradle list only direct dependencies (transitive ones are installed too); use gradle.lockfile or an SBOM for a complete inventory", []Ev{})
+		}
+		if CUR_ECO == "go" && F_gopartial {
+			return mk("package_version", nm, "unknown", "not listed, but a go.mod declares go < 1.17 (transitive modules are not all listed; go.sum is only a hint); an SBOM would be complete", []Ev{})
+		}
+		if CUR_ECO == "pypi" && !(F_poetry > 0 || (F_pyreqs > 0 && !F_pypartial)) {
+			return mk("package_version", nm, "unknown", "not listed, but requirements.txt is not a complete lock (transitive dependencies may be installed); use poetry.lock, a pip-compile / --hash file or an SBOM", []Ev{})
+		}
+	}
+	return mk("package_version", nm, "false", "not installed, or installed version outside the affected range ("+str(nlocks)+" "+lockname+" file(s))", []Ev{})
+}
+
+func eval_cond(d) {
+	if d.kind == "version_lt" {
+		return c_version(d)
+	}
+	if d.kind == "fact_is" {
+		return c_fact(d, false)
+	}
+	if d.kind == "fact_in" {
+		return c_fact(d, true)
+	}
+	if d.kind == "ini" {
+		return c_ini(d)
+	}
+	if d.kind == "package_version" {
+		return c_package(d)
+	}
+	return c_match(d)
+}
+
+func judge(cs) {
+	allt := true
+	for _, c := range cs {
+		if c.status == "false" {
+			if c.kind == "version_lt" {
+				return "NOT AFFECTED", c.detail
+			}
+			return "NOT REACHABLE", c.name + ": " + c.detail
+		}
+		if c.status != "true" {
+			allt = false
+		}
+	}
+	if !allt {
+		for _, c := range cs {
+			if c.status == "unknown" {
+				return "LIKELY", "unverified: " + c.name + " (" + c.detail + ")"
+			}
+		}
+	}
+	probed := false
+	for _, c := range cs {
+		if c.kind != "version_lt" && c.kind != "package_version" {
+			probed = true
+		}
+	}
+	if !probed {
+		return "AFFECTED", "affected version installed; this rule has no reachability probe (version match only)"
+	}
+	return "AFFECTED", "all exploit conditions confirmed"
+}
+
+func run_rule(r, state) {
+	cs := []Cond{}
+	CUR_ECO = r.product
+	VER_SCHEME = scheme_for(r.product)
+	if r.product == "composer" && F_locks == 0 && !F_cjson && !F_sbomeco["composer"] {
+		cs = append(cs, mk("package_version", "repo uses composer", "false", "no composer.json / composer.lock", []Ev{}))
+		return Res{cve: r.cve, title: r.title, verdict: "NOT AFFECTED", reason: "no composer manifest in this repo", state: state, conds: cs, mitig: r.mitigations, fix: r.fix}
+	}
+	if r.product == "maven" && F_javasrc == 0 && !F_hasjava && !F_sbomeco["maven"] {
+		cs = append(cs, mk("package_version", "repo uses java", "false", "no pom.xml / build.gradle / gradle.lockfile / .java sources", []Ev{}))
+		return Res{cve: r.cve, title: r.title, verdict: "NOT AFFECTED", reason: "no java project in this repo", state: state, conds: cs, mitig: r.mitigations, fix: r.fix}
+	}
+	if r.product == "go" && F_gomods == 0 && !F_hasgo && !F_sbomeco["go"] {
+		cs = append(cs, mk("package_version", "repo uses go", "false", "no go.mod / .go files", []Ev{}))
+		return Res{cve: r.cve, title: r.title, verdict: "NOT AFFECTED", reason: "no go module in this repo", state: state, conds: cs, mitig: r.mitigations, fix: r.fix}
+	}
+	if r.product == "pypi" && F_pyfiles == 0 && !F_pymf && !F_sbomeco["pypi"] {
+		cs = append(cs, mk("package_version", "repo uses python", "false", "no requirements.txt / poetry.lock / pyproject.toml / .py files", []Ev{}))
+		return Res{cve: r.cve, title: r.title, verdict: "NOT AFFECTED", reason: "no python project in this repo", state: state, conds: cs, mitig: r.mitigations, fix: r.fix}
+	}
+	if r.product == "npm" && F_npmlocks == 0 && !F_pkgjson && !F_sbomeco["npm"] {
+		cs = append(cs, mk("package_version", "repo uses npm", "false", "no package.json / package-lock.json", []Ev{}))
+		return Res{cve: r.cve, title: r.title, verdict: "NOT AFFECTED", reason: "no npm manifest in this repo", state: state, conds: cs, mitig: r.mitigations, fix: r.fix}
+	}
+	if r.product == "php" && !F_hasphp {
+		cs = append(cs, mk("version_lt", "repo uses php", "false", "no php footprint (no .php/.inc/.phtml files, composer.json, php.ini or php image)", []Ev{}))
+		return Res{cve: r.cve, title: r.title, verdict: "NOT AFFECTED", reason: "no php footprint in this repo", state: state, conds: cs, mitig: r.mitigations, fix: r.fix}
+	}
+	for _, d := range r.conditions {
+		cs = append(cs, eval_cond(d))
+	}
+	v, reason := judge(cs)
+	dv := false
+	for _, c := range cs {
+		if c.devonly {
+			dv = true
+		}
+	}
+	// "dev only": the only affected install is a development dependency (an AFFECTED verdict always has a production one)
+	return Res{cve: r.cve, title: r.title, verdict: v, reason: reason, state: state, conds: cs, mitig: r.mitigations, fix: r.fix, devonly: dv && v != "AFFECTED"}
+}
+
+// ---- validation: a drafted rule must pass before it can even be queued ----
+func validate(r) {
+	errs := []string{}
+	VER_SCHEME = scheme_for(r.product)
+	if !regex_match(r.cve, "^CVE-[0-9]{4}-[0-9]{4,}$") {
+		errs = append(errs, "cve must look like CVE-YYYY-NNNN")
+	}
+	if r.product != "php" && r.product != "dotnet" && r.product != "composer" && r.product != "npm" && r.product != "pypi" && r.product != "go" && r.product != "maven" {
+		errs = append(errs, "product must be \"php\", \"dotnet\", \"composer\", \"npm\", \"pypi\", \"go\" or \"maven\" (the ecosystems with probes so far)")
+	}
+	if trim(r.title) == "" {
+		errs = append(errs, "title is required")
+	}
+	if len(r.conditions) == 0 || len(r.conditions) > 12 {
+		errs = append(errs, "1..12 conditions required")
+	}
+	for i, d := range r.conditions {
+		w := "conditions[" + str(i) + "] (" + d.kind + "): "
+		if d.kind == "version_lt" {
+			if d.since != "" && !regex_match(d.since, "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$") {
+				errs = append(errs, w+"since must be X.Y or X.Y.Z (the release that introduced the component)")
+			}
+			for _, fx := range split(d.fixed, ",") {
+				if !regex_match(trim(fx), "^[0-9]+\\.[0-9]+\\.[0-9]+$") {
+					errs = append(errs, w+"fixed must be X.Y.Z or a comma list of them, one per branch")
+				}
+			}
+		} else if d.kind == "fact_is" || d.kind == "fact_in" {
+			if !in_set(d.key, "sapi|os|charset") {
+				errs = append(errs, w+"key must be sapi, os or charset")
+			}
+			if trim(d.value) == "" {
+				errs = append(errs, w+"value is required")
+			}
+		} else if d.kind == "ini" {
+			if trim(d.key) == "" {
+				errs = append(errs, w+"key is required")
+			}
+			if d.op != "on" && d.op != "nonzero" {
+				errs = append(errs, w+"op must be on or nonzero")
+			}
+		} else if d.kind == "package_version" {
+			if len(d.packages) == 0 {
+				errs = append(errs, w+"packages is required: [{\"name\":\"vendor/pkg\",\"affected\":\"< 1.2.3\"}]")
+			}
+			for _, sp := range d.packages {
+				if r.product == "maven" {
+					if !regex_match(sp.name, "^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$") {
+						errs = append(errs, w+"maven package must be groupId:artifactId: "+sp.name)
+					}
+				} else if r.product == "go" {
+					if !regex_match(sp.name, "^[A-Za-z0-9][A-Za-z0-9._~/-]*$") {
+						errs = append(errs, w+"go module path is not valid: "+sp.name)
+					}
+				} else if r.product == "pypi" {
+					if !regex_match(sp.name, "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$") {
+						errs = append(errs, w+"pypi package name is not valid: "+sp.name)
+					}
+				} else if r.product == "npm" {
+					if !regex_match(sp.name, "^(@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$") {
+						errs = append(errs, w+"npm package name must be name or @scope/name: "+sp.name)
+					}
+				} else if !regex_match(sp.name, "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$") {
+					errs = append(errs, w+"package name must be vendor/package: "+sp.name)
+				}
+				if !range_valid(sp.affected) {
+					errs = append(errs, w+"affected is not valid for "+sp.name+" (use e.g. '>= 1.0.0, < 1.5.2 || < 0.9.4')")
+				}
+			}
+		} else if d.kind == "match" {
+			if regex_match("", d.pattern) || (regex_match("x", d.pattern) && regex_match("y", d.pattern) && regex_match("z", d.pattern)) {
+				errs = append(errs, w+"pattern matches (almost) everything")
+			} else if len(d.pattern) < 3 {
+				errs = append(errs, w+"pattern too short (min 3 chars)")
+			}
+			if len(d.exts) == 0 {
+				errs = append(errs, w+"exts is required (e.g. [\"php\"])")
+			}
+			if trim(d.name) == "" {
+				errs = append(errs, w+"name is required")
+			}
+			if d.absent != "" && d.absent != "false" && d.absent != "unknown" {
+				errs = append(errs, w+"absent must be false or unknown")
+			}
+			if d.nofiles != "" && d.nofiles != "false" {
+				errs = append(errs, w+"nofiles must be false (or omitted)")
+			}
+		} else {
+			errs = append(errs, w+"unknown condition type (kind must be one of version_lt, fact_is, fact_in, ini, match, package_version)")
+		}
+	}
+	return errs
+}
+
+func rules_schema() {
+	return "{\"format\":\"one JSON object per CVE\",\"fields\":{\"cve\":\"CVE-YYYY-NNNN\",\"title\":\"string\",\"product\":\"php|composer|npm|pypi|go|maven\",\"fix\":\"string (e.g. php >= 8.3.38)\",\"mitigations\":[\"no-patch mitigations\"],\"source\":\"advisory url or note\",\"conditions\":\"1..12 objects {kind,...}, ALL must hold for AFFECTED; first provably false one gives NOT REACHABLE; an unverifiable one gives LIKELY\"}," +
+		"\"condition_kinds\":{\"version_lt\":{\"fixed\":\"X.Y.Z or a comma list like 8.3.38,8.4.5,8.2.31 (one per branch) (php); a branch not listed yields unknown, never safe\", \"since\":\"optional X.Y: the release that introduced the component; an older php is NOT affected\"},\"fact_is\":{\"key\":\"sapi|os|charset\",\"value\":\"string\",\"name\":\"optional\"},\"fact_in\":{\"key\":\"sapi|os|charset\",\"value\":\"a|b|c\"},\"package_version\":{\"packages\":[{\"name\":\"vendor/package\",\"affected\":\">= 1.0.0, < 1.5.2 || < 0.9.4 (clauses with comma = AND, || = OR; ops < <= > >= = !=)\"}],\"note\":\"true if ANY listed package is installed (composer.lock or package-lock.json per product, non-dev) in range; dev-only or unparseable versions give unknown; absent/out of range everywhere gives false\"},\"ini\":{\"key\":\"php.ini key\",\"op\":\"on (not 0/off/none) | nonzero\"},\"match\":{\"name\":\"required\",\"pattern\":\"POSIX ERE, per line, comments skipped\",\"unless\":\"optional ERE that vetoes a line\",\"exts\":[\"php\"],\"absent\":\"false (default) | unknown\",\"nofiles\":\"optional: false = no file with these extensions at all means NOT applicable (default: unknown, the config may live outside the repo)\"}}," +
+		"\"facts\":{\"sapi\":\"fpm|modphp|cli\",\"os\":\"linux|windows\",\"charset\":\"connection charset seen in code/config\"},\"lifecycle\":\"guet rules propose -> pending/ ; a human runs guet rules approve --by NAME ; only approved/built-in rules produce verdicts\"}"
+}

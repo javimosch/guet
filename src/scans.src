@@ -1,0 +1,82 @@
+// scans.src: the scan log. Every sweep and every `sweep --only` appends one line to <state>/scans.ndjson: when, which repository
+// ("all" for a full sweep), who asked (the signed-in user, or "cron"), how it was triggered, and the outcome. This is the trace of who
+// scanned what: it lives next to the ledger, survives redeploys, and is shown by the dashboard and `guet scans list`.
+type ScanRec struct {
+	ts       int
+	repo     string
+	by       string
+	trigger  string
+	result   string
+	code     int
+	affected int
+	likely   int
+	secs     int
+	note     string
+}
+
+var G_SCAN_BY = ""
+var G_SCAN_TRIGGER = "manual"
+var G_SCAN_T0 = 0
+
+func scan_flags(a) {
+	by := opt(a, "--by")
+	if regex_match(by, "^[A-Za-z0-9@._+ -]{1,80}$") {
+		G_SCAN_BY = by
+	}
+	tr := opt(a, "--trigger")
+	if regex_match(tr, "^[a-z]{1,12}$") {
+		G_SCAN_TRIGGER = tr
+	}
+	G_SCAN_T0 = now()
+}
+
+func load_scans(sd) {
+	out := []ScanRec{}
+	if sd == "" {
+		return out
+	}
+	for _, l := range split(read_file(sd+"/scans.ndjson"), "\n") {
+		if len(l) > 2 && json_valid(l) {
+			out = append(out, parse(l, ScanRec{}))
+		}
+	}
+	return out
+}
+
+// scan_log appends one record (the sweep lock is held, so there is a single writer) and keeps the last 1000.
+func scan_log(sd, repo, result, code, aff, lik, note) {
+	recs := load_scans(sd)
+	if len(recs) >= 1000 {
+		recs = recs[len(recs)-999:]
+	}
+	secs := now() - G_SCAN_T0
+	if secs < 0 {
+		secs = 0
+	}
+	recs = append(recs, ScanRec{ts: now(), repo: repo, by: G_SCAN_BY, trigger: G_SCAN_TRIGGER, result: result, code: code, affected: aff, likely: lik, secs: secs, note: cut_text(note, 200)})
+	lines := []string{}
+	for _, r := range recs {
+		lines = append(lines, json(r))
+	}
+	write_file(sd+"/scans.ndjson", join(lines, "\n")+"\n")
+}
+
+func scans_cmd(a) {
+	sd := opt(a, "--state-dir")
+	if sd == "" {
+		sd = env("GUET_STATE_DIR")
+	}
+	if len(a) < 3 || a[2] != "list" || sd == "" {
+		usage("guet scans list --state-dir D [--limit N]")
+	}
+	limit := int_opt(a, "--limit", "GUET_SCANS_LIMIT", 50)
+	recs := load_scans(sd)
+	out := []string{}
+	i := len(recs) - 1
+	for i >= 0 && len(out) < limit {
+		out = append(out, json(recs[i]))
+		i = i - 1
+	}
+	println("[" + join(out, ",") + "]")
+	exit(0)
+}

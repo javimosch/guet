@@ -1,0 +1,1 @@
+{"repos": [{"name": "img-svc", "path": "img-svc", "team": "ops", "sbom": "sboms/img-svc.json"}, {"name": "ghost-sbom", "path": "img-svc", "sbom": "sboms/missing.json"}]}

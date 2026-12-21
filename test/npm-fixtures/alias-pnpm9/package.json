@@ -1,0 +1,1 @@
+{"name":"p9a","version":"1.0.0","private":true,"dependencies":{"mywrap":"npm:wrap-ansi@7.0.0","@scoped-alias/lodash":"npm:lodash@4.17.20"}}

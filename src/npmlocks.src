@@ -1,0 +1,141 @@
+// npmlocks.src — yarn.lock (classic v1 and berry) and pnpm-lock.yaml (lockfile 5.x, 6.x, 9.x) -> npm inventory.
+// Both are complete lock files. Dev is only known where the file says so (pnpm 5/6 `dev: true`); yarn and pnpm 9 do not.
+
+// desc_name: "@scope/name@npm:^1.0" -> name (following `npm:` aliases to the real package), protocol/range
+func desc_name(raw) {
+	d := trim(replace(raw, "\"", ""))
+	g := regex_groups(d, "^(@?[^@]+)@(.*)$")
+	if len(g) < 3 {
+		return d, ""
+	}
+	name := g[1]
+	rest := g[2]
+	if has_prefix(rest, "npm:") {
+		h := regex_groups(substr(rest, 4, len(rest)), "^(@?[^@]+)@")
+		if len(h) >= 2 {
+			name = h[1]
+		}
+	}
+	return name, rest
+}
+
+func yarn_skip(rest) {
+	for _, pr := range []string{"workspace:", "patch:", "link:", "portal:", "file:", "exec:"} {
+		if has_prefix(rest, pr) {
+			return true
+		}
+	}
+	return false
+}
+
+func yarn_lock(root, p, d) {
+	F_npmlocks = F_npmlocks + 1
+	berry := contains(d, "\n__metadata:")
+	name := ""
+	kline := 0
+	skip := false
+	seen := make(map[string]bool)
+	for i, l := range split(d, "\n") {
+		if l == "" || has_prefix(l, "#") {
+			continue
+		}
+		if !has_prefix(l, " ") {
+			name = ""
+			skip = false
+			if !has_suffix(l, ":") || has_prefix(l, "__metadata") {
+				continue
+			}
+			key := substr(l, 0, len(l)-1)
+			if has_prefix(key, "\"") && has_suffix(key, "\"") && berry {
+				key = substr(key, 1, len(key)-1)
+			}
+			first := trim(split(key, ",")[0])
+			n, rest := desc_name(first)
+			if n == "" || yarn_skip(rest) {
+				skip = true
+				continue
+			}
+			if berry && !has_prefix(rest, "npm:") {
+				skip = true
+				continue
+			}
+			name = n
+			kline = i + 1
+			continue
+		}
+		if name == "" || skip {
+			continue
+		}
+		v := regex_groups(l, "^  version:? \"?([^\"[:space:]]+)\"?$")
+		if len(v) >= 2 {
+			id := name + "@" + v[1]
+			if !seen[id] {
+				seen[id] = true
+				F_inst = append(F_inst, Inst{eco: "npm", name: to_lower(name), version: v[1], file: rel(root, p), line: kline, dev: false, note: ""})
+			}
+			name = ""
+		}
+	}
+}
+
+func pnpm_lock(root, p, d) {
+	F_npmlocks = F_npmlocks + 1
+	lv := regex_groups(d, "(^|\n)lockfileVersion: '?([0-9]+)")
+	major := 0
+	if len(lv) >= 3 {
+		major = parse_int(lv[2])
+	}
+	section := ""
+	cur := -1
+	note := ""
+	if major >= 9 {
+		note = "pnpm v9 lockfile does not mark dev packages"
+	}
+	for i, l := range split(d, "\n") {
+		if l == "" {
+			continue
+		}
+		if !has_prefix(l, " ") {
+			g := regex_groups(l, "^([A-Za-z]+):")
+			if len(g) >= 2 {
+				section = g[1]
+				cur = -1
+			}
+			continue
+		}
+		if section != "packages" {
+			continue
+		}
+		k := regex_groups(l, "^  '?([^ '][^']*)'?:$")
+		if len(k) >= 2 {
+			cur = -1
+			s := k[1]
+			if has_prefix(s, "/") {
+				s = substr(s, 1, len(s))
+			}
+			name := ""
+			ver := ""
+			if major > 0 && major < 6 {
+				segs := split(s, "/")
+				if len(segs) >= 2 {
+					name = join(segs[0:len(segs)-1], "/")
+					ver = split(split(segs[len(segs)-1], "_")[0], "(")[0]
+				}
+			} else {
+				g := regex_groups(s, "^(@?[^@]+)@(.*)$")
+				if len(g) >= 3 {
+					name = g[1]
+					ver = split(g[2], "(")[0]
+				}
+			}
+			if name != "" && regex_match(ver, "^[0-9]+\\.[0-9]+") {
+				F_inst = append(F_inst, Inst{eco: "npm", name: to_lower(name), version: ver, file: rel(root, p), line: i + 1, dev: false, note: note})
+				cur = len(F_inst) - 1
+			}
+			continue
+		}
+		if cur >= 0 && regex_match(l, "^    dev: true") {
+			F_inst[cur].dev = true
+		}
+	}
+}

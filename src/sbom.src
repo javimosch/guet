@@ -1,0 +1,205 @@
+// sbom.src — SBOM ingest: CycloneDX JSON, syft JSON, SPDX JSON. Components are mapped by purl to the ecosystems
+// guet has rules for. An SBOM that lists >=1 package of an ecosystem is treated as a COMPLETE inventory of it
+// (the cataloger saw them all) — so, unlike a pom/requirements file, absence becomes proof. An image SBOM
+// therefore answers for what is DEPLOYED, not just what the repo declares.
+type CdxLeaf struct {
+	group   string
+	name    string
+	version string
+	purl    string
+	scope   string
+}
+
+type CdxComp struct {
+	group      string
+	name       string
+	version    string
+	purl       string
+	scope      string
+	components []CdxLeaf
+}
+
+type CdxDoc struct {
+	bomFormat  string
+	components []CdxComp
+}
+
+type SyftArt struct {
+	name    string
+	version string
+	purl    string
+}
+
+type SyftDoc struct {
+	artifacts []SyftArt
+}
+
+type SpdxRef struct {
+	referenceType    string
+	referenceLocator string
+}
+
+type SpdxPkg struct {
+	name         string
+	versionInfo  string
+	externalRefs []SpdxRef
+}
+
+type SpdxDoc struct {
+	spdxVersion string
+	packages    []SpdxPkg
+}
+
+var F_sbomeco = make(map[string]bool)
+var F_sbomother = make(map[string]int)
+var F_sbomn = 0
+var F_sbomwarn = []string{}
+
+func sbom_reset() {
+	F_sbomeco = make(map[string]bool)
+	F_sbomother = make(map[string]int)
+	F_sbomn = 0
+	F_sbomwarn = []string{}
+}
+
+func pdecode(s) {
+	out := s
+	for _, pr := range []string{"%40|@", "%2F|/", "%2f|/", "%2B|+", "%2b|+", "%3A|:", "%3a|:", "%2A|*", "%2a|*", "%7E|~", "%7e|~", "%20| ", "%5E|^", "%3D|=", "%3d|=", "%2C|,", "%2c|,", "%25|%"} {
+		kv := split(pr, "|")
+		out = replace(out, kv[0], kv[1])
+	}
+	return out
+}
+
+// purl_parse -> type, namespace, name, version, ok
+func purl_parse(s) {
+	if !has_prefix(s, "pkg:") {
+		return "", "", "", "", false
+	}
+	b := substr(s, 4, len(s))
+	b = split(b, "#")[0]
+	b = split(b, "?")[0]
+	ver := ""
+	slash := -1
+	parts := split(b, "/")
+	if len(parts) < 2 {
+		return "", "", "", "", false
+	}
+	last := parts[len(parts)-1]
+	if contains(last, "@") {
+		kv := split(last, "@")
+		ver = kv[len(kv)-1]
+		last = join(kv[0:len(kv)-1], "@")
+		parts[len(parts)-1] = last
+	}
+	typ := parts[0]
+	nm := pdecode(parts[len(parts)-1])
+	ns := ""
+	if len(parts) > 2 {
+		ns = pdecode(join(parts[1:len(parts)-1], "/"))
+	}
+	_ = slash
+	return typ, ns, nm, pdecode(ver), true
+}
+
+func purl_map(typ, ns, nm) {
+	if typ == "npm" {
+		if ns != "" {
+			return "npm", to_lower(ns + "/" + nm)
+		}
+		return "npm", to_lower(nm)
+	}
+	if typ == "composer" {
+		return "composer", to_lower(ns + "/" + nm)
+	}
+	if typ == "pypi" {
+		return "pypi", pkgnorm("pypi", nm)
+	}
+	if typ == "golang" {
+		return "go", to_lower(ns + "/" + nm)
+	}
+	if typ == "maven" {
+		return "maven", to_lower(ns + ":" + nm)
+	}
+	return "", ""
+}
+
+func sbom_add(file, lm, purl, scope, tool) {
+	typ, ns, nm, ver, ok := purl_parse(purl)
+	if !ok {
+		return
+	}
+	line := 1
+	if has(lm, purl) {
+		line = lm[purl]
+	}
+	eco, name := purl_map(typ, ns, nm)
+	if eco == "" {
+		F_sbomother[typ] = F_sbomother[typ] + 1
+		// the official php docker image ships an upstream binary: pkg:generic/php@8.3.36. Distro packages (deb/rpm/apk) are
+		// backport-patched, so their upstream version says nothing about the fixes: never used.
+		if typ == "generic" && to_lower(nm) == "php" && F_phpver == "" && regex_match(ver, "^[0-9]+\\.[0-9]+\\.[0-9]+") {
+			F_phpver = regex_groups(ver, "^([0-9]+\\.[0-9]+\\.[0-9]+)")[1]
+			F_phpev = append(F_phpev, Ev{file: file, line: line, text: "php " + ver + " (SBOM binary)"})
+			F_hasphp = true
+		}
+		return
+	}
+	F_sbomeco[eco] = true
+	F_sbomn = F_sbomn + 1
+	F_inst = append(F_inst, Inst{eco: eco, name: name, version: ver, file: file, line: line, dev: scope == "excluded", note: "from " + tool + " SBOM"})
+}
+
+func sbom_lines(d) {
+	m := make(map[string]int)
+	for i, l := range split(d, "\n") {
+		g := regex_groups(l, "\"(purl|referenceLocator)\"[[:space:]]*:[[:space:]]*\"(pkg:[^\"]+)\"")
+		if len(g) >= 3 && !has(m, g[2]) {
+			m[g[2]] = i + 1
+		}
+	}
+	return m
+}
+
+func is_sbom_name(n) {
+	t := to_lower(n)
+	if !has_suffix(t, ".json") {
+		return false
+	}
+	return t == "bom.json" || t == "sbom.json" || t == "syft.json" || t == "cyclonedx.json" || regex_match(t, "(\\.|-|_)(cdx|bom|sbom|syft|spdx|cyclonedx)\\.json$") || regex_match(t, "^(bom|sbom)[-_.]")
+}
+
+func sbom_file(root, p) {
+	d := read_file(p)
+	file := rel(root, p)
+	if d == "" || !json_valid(d) {
+		F_sbomwarn = append(F_sbomwarn, "sbom unreadable or not JSON: "+file)
+		return
+	}
+	lm := sbom_lines(d)
+	if contains(d, "\"bomFormat\"") && contains(d, "CycloneDX") {
+		cdx := parse(d, CdxDoc{})
+		for _, c := range cdx.components {
+			sbom_add(file, lm, c.purl, c.scope, "CycloneDX")
+			for _, k := range c.components {
+				sbom_add(file, lm, k.purl, k.scope, "CycloneDX")
+			}
+		}
+	} else if contains(d, "\"spdxVersion\"") {
+		spdx := parse(d, SpdxDoc{})
+		for _, sp := range spdx.packages {
+			for _, r := range sp.externalRefs {
+				if r.referenceType == "purl" {
+					sbom_add(file, lm, r.referenceLocator, "", "SPDX")
+				}
+			}
+		}
+	} else if contains(d, "\"artifacts\"") {
+		syft := parse(d, SyftDoc{})
+		for _, a := range syft.artifacts {
+			sbom_add(file, lm, a.purl, "", "syft")
+		}
+	} else {
+		F_sbomwarn = append(F_sbomwarn, "not a recognised SBOM (CycloneDX / SPDX / syft JSON): "+file)
+	}
+}

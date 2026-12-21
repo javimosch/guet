@@ -1,0 +1,5 @@
+plugins { id 'java' }
+dependencies {
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.13.0'
+    testImplementation 'junit:junit:4.12'
+}

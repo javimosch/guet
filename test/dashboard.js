@@ -56,6 +56,11 @@ const ok = (c, m) => { if (!c) { fails++; console.log('FAIL: ' + m); } };
   await p.click('#seg button[data-s=fixed]');
   ok(await rows(p) === data.findings.filter(f => f.status === 'fixed').length, 'fixed filter');
   ok((await p.locator('tr.row .chip.c-ok').count()) >= 1, 'fixed chip');
+  const nAcc = data.findings.filter(f => f.status === 'accepted').length;
+  // the Open view hides accepted findings: it must say so, and offer a way to see them
+  await p.click('#seg button[data-s=open]');
+  ok(nAcc === 0 ? await p.locator('#hid').isHidden() : (await p.locator('#hid').isVisible() && (await txt(p, '#hid')).startsWith(nAcc + ' accepted finding')), 'hidden-accepted hint on the open view');
+  if (nAcc) { await p.click('#hid button'); ok(await rows(p) === nAcc, 'the hint button shows the accepted findings'); ok(await p.locator('#hid').isHidden(), 'no hint outside the open view'); }
   await p.click('#seg button[data-s=accepted]');
   ok(await rows(p) === data.findings.filter(f => f.status === 'accepted').length, 'accepted filter');
   ok((await txt(p, 'tr.row .due')).startsWith('until '), 'accepted shows its expiry');

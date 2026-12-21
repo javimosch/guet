@@ -76,6 +76,8 @@ tr.det td{background:color-mix(in srgb,var(--ink) 3%,transparent);font-size:13px
 tr.det dl{display:grid;grid-template-columns:max-content 1fr;gap:3px 14px;margin:0}
 tr.det dt{font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.05em}
 tr.det dd{margin:0;color:var(--ink)}
+.hid{margin:0 0 10px;padding:8px 12px;border:1px solid var(--line,#d0d7de);border-radius:6px;font-size:13px;color:var(--mute)}
+.hid button{all:unset;cursor:pointer;color:var(--ink);text-decoration:underline;font-weight:600}
 .empty{padding:34px 16px;text-align:center;color:var(--mute)}
 .empty b{display:block;color:var(--ink);font-size:16px;margin-bottom:4px}
 .act{list-style:none;margin:0;padding:0;max-height:330px;overflow:auto}
@@ -138,6 +140,7 @@ footer{margin-top:22px;color:var(--mute);font-size:12px;display:flex;flex-wrap:w
     </select>
     <span class="spacer"></span><span class="count" id="count" aria-live="polite"></span>
   </section>
+  <div class="hid" id="hid" role="status" hidden></div>
   <div class="tbl"><table id="ftbl">
     <thead><tr><th>Tier</th><th>Finding</th><th>Verdict</th><th>Status</th><th>Due</th><th class="hide-sm">Owner</th><th class="hide-sm">Age</th></tr></thead>
     <tbody id="rows"></tbody>
@@ -392,6 +395,8 @@ function table(){
     if(open){row+='<tr class="det" id="d'+i+'"><td></td><td colspan="6"><dl><dt>Why</dt><dd>'+esc(f.why||"—")+'</dd><dt>First seen</dt><dd>'+esc(ymd(f.first_seen))+(f.reopened?" (reopened "+f.reopened+"×)":"")+'</dd><dt>Due</dt><dd>'+esc(ymd(f.due))+'</dd>'+
       (f.epss?'<dt>EPSS</dt><dd>'+esc(f.epss)+'</dd>':"")+(f.by?'<dt>Decision</dt><dd>'+esc(f.status)+' by '+esc(f.by)+(f.note?" — "+esc(f.note):"")+(f.eta?" (eta "+esc(ymd(f.eta))+")":"")+'</dd>':"")+'</dl>'+actions(f,i)+'</td></tr>'}
     return row}).join("");
+  var h=$("hid"),hn=F.status==="open"?D.findings.filter(function(f){return f.status==="accepted"&&(!F.team||f.team===F.team)}).length:0;
+  h.hidden=!hn;h.innerHTML=hn?hn+" accepted finding"+(hn===1?"":"s")+" hidden from this view. <button type=\"button\" data-s=\"accepted\">Show them</button>":"";
   var e=$("empty");
   if(!list.length){e.hidden=false;e.innerHTML=D.findings.length===0?'<b>No findings recorded yet</b>The ledger is empty: either nothing is affected, or the first sweep has not run.':F.status==="open"&&!F.q&&!F.team?'<b>Nothing open</b>Every finding is fixed, accepted or not applicable.':'<b>No finding matches these filters</b>Try “All” or clear the search.'}else e.hidden=true;tips()}
 function activity(){

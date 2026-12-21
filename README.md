@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.svg" width="112" alt="guet: a watching eye whose pupil is a blinking cursor"></p>
+
 # guet
 
 **Are we concerned by this CVE?** guet answers that for every repository you own, on a schedule, with the evidence.

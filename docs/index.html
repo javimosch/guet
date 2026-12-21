@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>guet: are we concerned by this CVE?</title>
+<meta name="description" content="Condition-aware CVE verdicts over your code and config, with the evidence. CLI-first, agent-first, no LLM in the verdict. MIT.">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="guet: are we concerned by this CVE?">
+<meta property="og:description" content="Condition-aware CVE verdicts over your code and config, with the evidence. CLI-first, agent-first, no LLM in the verdict.">
+<meta property="og:url" content="https://javimosch.github.io/guet/">
+<meta property="og:image" content="https://javimosch.github.io/guet/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root{--bg:#f6f7f3;--surf:#fff;--ink:#17201d;--mute:#5a6762;--line:#dfe4df;--acc:#17806a;--accbg:#e3f3ee;--alert:#c4561f;--alertbg:#fbe9df;--likely:#3358b8;--likelybg:#e6ecfa;--term:#0f1b18;--termink:#d7e3de;--termmute:#7f918a;--r:12px}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1413;--surf:#151e1c;--ink:#e8ece9;--mute:#93a09a;--line:#25312e;--acc:#5ec4ab;--accbg:#183029;--alert:#f0956b;--alertbg:#3a2418;--likely:#8fb0f0;--likelybg:#1d2a4a;--term:#0a1110;--termink:#d7e3de;--termmute:#6f7f78}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--acc)}code,pre,.mono{font-family:ui-monospace,SFMono-Regular,"SF Mono",Consolas,monospace}
+.wrap{max-width:1040px;margin:0 auto;padding:0 22px}
+nav{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:22px;height:56px}
+nav .brand{display:flex;align-items:center;gap:10px;font:700 19px ui-monospace,Consolas,monospace;color:var(--ink);text-decoration:none}
+nav .brand img{width:28px;height:28px}nav .brand i{font-style:normal;color:var(--alert)}
+nav .links{display:flex;gap:18px;margin-left:auto;flex-wrap:wrap}nav .links a{color:var(--mute);text-decoration:none;font-size:15px}nav .links a:hover{color:var(--ink)}
+.hero{display:grid;grid-template-columns:1.1fr .9fr;gap:44px;align-items:center;padding:72px 0 56px}
+.hero h1{font-size:clamp(34px,5.4vw,56px);line-height:1.08;margin:0 0 18px;letter-spacing:-.025em;text-wrap:balance}
+.hero p.lead{font-size:20px;color:var(--mute);margin:0 0 26px;max-width:34em}
+.btns{display:flex;gap:12px;flex-wrap:wrap}
+.btn{display:inline-block;padding:11px 20px;border-radius:9px;font-weight:600;text-decoration:none;border:1px solid var(--line);color:var(--ink);background:var(--surf)}
+.btn.p{background:var(--acc);border-color:var(--acc);color:#fff}@media(prefers-color-scheme:dark){.btn.p{color:#08201a}}
+.hero img.ic{width:100%;max-width:340px;justify-self:center;filter:drop-shadow(0 18px 38px rgba(0,0,0,.25))}
+.verdicts{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:0 0 70px}
+.v{background:var(--surf);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px}
+.v b{display:inline-block;font:700 13px ui-monospace,Consolas,monospace;padding:3px 9px;border-radius:6px;margin-bottom:8px;letter-spacing:.02em}
+.v p{margin:0;font-size:15px;color:var(--mute);line-height:1.5}.v small{display:block;margin-top:8px;font:12px ui-monospace,Consolas,monospace;color:var(--mute)}
+.b1{background:var(--alertbg);color:var(--alert)}.b2{background:var(--likelybg);color:var(--likely)}.b3{background:var(--accbg);color:var(--acc)}.b4{background:var(--line);color:var(--mute)}
+section{padding:34px 0}h2{font-size:30px;letter-spacing:-.02em;margin:0 0 6px;text-wrap:balance}.sub{color:var(--mute);margin:0 0 26px;max-width:46em}
+.term{background:var(--term);color:var(--termink);border-radius:var(--r);border:1px solid var(--line);overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,.14)}
+.term .bar{display:flex;gap:7px;padding:11px 14px;border-bottom:1px solid rgba(255,255,255,.07)}.term .bar span{width:11px;height:11px;border-radius:50%;background:#2c3a36}
+.term pre{margin:0;padding:18px 20px;overflow-x:auto;font-size:14px;line-height:1.55;white-space:pre}
+.term .p{color:var(--termmute)}.term .a{color:#f0956b;font-weight:700}.term .y{color:#5ec4ab}.term .m{color:var(--termmute)}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.card{background:var(--surf);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px}
+.card h3{margin:0 0 6px;font-size:18px}.card p{margin:0;color:var(--mute);font-size:15.5px}
+.rules{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+.rules div{border-left:3px solid var(--acc);padding:2px 0 2px 16px}.rules b{display:block}.rules span{color:var(--mute);font-size:15.5px}
+.stats{display:flex;flex-wrap:wrap;gap:12px 40px;margin:8px 0 0}.stats div b{display:block;font:700 30px ui-monospace,Consolas,monospace;color:var(--acc)}.stats div span{color:var(--mute);font-size:14px}
+.note{background:var(--accbg);border:1px solid var(--line);border-radius:var(--r);padding:16px 20px;color:var(--ink);font-size:15.5px}
+.cmd pre{margin:0}
+footer{border-top:1px solid var(--line);margin-top:50px;padding:28px 0 46px;color:var(--mute);font-size:14.5px}footer .wrap{display:flex;flex-wrap:wrap;gap:8px 24px}
+@media(max-width:820px){.hero{grid-template-columns:1fr;padding:44px 0 34px}.hero img.ic{max-width:190px;order:-1;justify-self:start}.verdicts,.cards,.rules{grid-template-columns:1fr 1fr}nav .links a:nth-child(n+4){display:none}}
+@media(max-width:560px){.verdicts,.cards,.rules{grid-template-columns:1fr}body{font-size:16px}nav .links a:nth-child(n+3){display:none}}
+</style></head><body>
+<nav><div class="wrap"><a class="brand" href="#"><img src="icon.svg" alt="">guet<i>_</i></a>
+<div class="links"><a href="#how">How it works</a><a href="#start">Quick start</a><a href="#safe">Safety</a><a href="https://github.com/javimosch/guet">GitHub</a></div></div></nav>
+
+<main class="wrap">
+<header class="hero"><div>
+<h1>Are we concerned by this CVE?</h1>
+<p class="lead">Most scanners say a vulnerable version is installed. guet reads your code and configuration and says whether the conditions that make the CVE exploitable are actually there, and shows the file and line it matched.</p>
+<div class="btns"><a class="btn p" href="https://github.com/javimosch/guet">View on GitHub</a><a class="btn" href="#start">Build it</a></div>
+</div><img class="ic" src="icon.svg" alt="guet: a watching eye whose pupil is a blinking cursor"></header>
+
+<div class="verdicts">
+<div class="v"><b class="b1">AFFECTED</b><p>In range, and every exploit condition guet could check is confirmed.</p><small>exit 90</small></div>
+<div class="v"><b class="b2">LIKELY</b><p>In range, but a condition cannot be verified from the code, or there is no rule yet. Never treated as safe.</p><small>exit 91</small></div>
+<div class="v"><b class="b3">NOT REACHABLE</b><p>In range, but a condition is provably false. The evidence is kept.</p><small>exit 0</small></div>
+<div class="v"><b class="b4">NOT AFFECTED</b><p>The version is outside the affected range.</p><small>exit 0</small></div>
+</div>
+
+<section id="how"><h2>The verdict, with its evidence</h2>
+<p class="sub">A real run on the repository's own test fixture: a PHP intranet whose connection charset and escaping make a MySQLnd advisory exploitable.</p>
+<div class="term"><div class="bar"><span></span><span></span><span></span></div><pre><span class="p">$</span> guet ask --file advisory.txt --repo ./legacy-intranet --text
+<span class="a">AFFECTED</span>  CVE-2026-151070  MySQLnd escaping bypass (gb18030) -&gt; SQL injection
+  all exploit conditions confirmed
+  [<span class="y">Y</span>] php version in affected range (&lt; 8.3.38) <span class="m">— php 8.3.36 &lt; 8.3.38</span>
+        <span class="m">Dockerfile:1</span>  FROM php:8.3.36-apache
+  [<span class="y">Y</span>] connection charset is gb18030 <span class="m">— charset = gb18030</span>
+        <span class="m">lib/config.php:2</span>  return ['host' =&gt; 'db', 'charset' =&gt; 'gb18030'];
+  [<span class="y">Y</span>] manual escaping (real_escape_string / quote) on input
+        <span class="m">lib/search.php:3</span>  $q = mysqli_real_escape_string($db, $_GET['q']);
+  mitigate: use prepared statements for every query</pre></div></section>
+
+<section><h2>Built for a schedule, and for agents</h2>
+<p class="sub">A native binary with a JSON contract and stable exit codes. Run it from cron, CI, or an agent platform.</p>
+<div class="cards">
+<div class="card"><h3>ask, scan, sweep</h3><p>Paste an advisory and get a verdict per CVE for one repository, or sweep many repositories with state kept between runs and only the changes reported.</p></div>
+<div class="card"><h3>Rules are data</h3><p>A rule is a JSON file with conditions. Only built-in rules and rules a person approved decide verdicts. An agent can propose a rule, never approve one.</p></div>
+<div class="card"><h3>Package advisories</h3><p>Lock files for npm, yarn, pnpm, Composer, PyPI, Poetry, Go and Maven are checked against OSV. A dev-only dependency is reported as such.</p></div>
+<div class="card"><h3>Feeds, offline</h3><p>CISA KEV, EPSS, NVD, php.net and OSV go into a snapshot. Scans read only the snapshot.</p></div>
+<div class="card"><h3>A findings workflow</h3><p>Acknowledge, accept a risk (reason and expiry, 365 days at most) or reopen. A finding is fixed only when a later scan confirms it.</p></div>
+<div class="card"><h3>A findings page</h3><p>One self-contained HTML document with filters, tooltips and copy-ready traces to hand to a coding agent. It can be embedded in a host that offers an html widget.</p></div>
+</div></section>
+
+<section><h2>Rules that never bend</h2><p class="sub">The model is small on purpose.</p>
+<div class="rules">
+<div><b>Unverifiable is LIKELY, never safe.</b><span>A wrong "not reachable" is the one unforgivable error.</span></div>
+<div><b>Every verdict carries its evidence.</b><span>Positive and negative, as a file and a line.</span></div>
+<div><b>Verdicts are deterministic.</b><span>An LLM may write a rule once. It never decides a verdict.</span></div>
+<div><b>Every answer includes a way out.</b><span>A mitigation that works before the patch lands.</span></div>
+</div></section>
+
+<section id="start"><h2>Build and run</h2>
+<p class="sub">guet is written in <a href="https://github.com/javimosch/machin">machin</a> (MFL) and builds to one native binary. You need <code>machin</code> and a C compiler. There is no release yet.</p>
+<div class="term cmd"><div class="bar"><span></span><span></span><span></span></div><pre><span class="p">$</span> git clone https://github.com/javimosch/guet.git &amp;&amp; cd guet
+<span class="p">$</span> ./build.sh                                   <span class="m"># -&gt; bin/guet</span>
+<span class="p">$</span> bin/guet guide                               <span class="m"># the whole contract as JSON</span>
+<span class="p">$</span> bin/guet ask --file advisory.txt --repo ./app --text
+<span class="p">$</span> bin/guet feeds fetch --feeds-dir ./feeds
+<span class="p">$</span> bin/guet sweep --state-dir ./state --manifest repos.json --feeds
+<span class="p">$</span> bin/guet triage accept &lt;repo&gt; &lt;CVE&gt; --by you --reason "behind the VPN" --until 2027-03-01
+<span class="p">$</span> bin/guet dashboard page --state-dir ./state &gt; findings.html</pre></div></section>
+
+<section id="safe"><h2>Safety and limits</h2>
+<div class="note"><b>Early software.</b> The five built-in CVE rules are PHP-centred; other ecosystems get package-version matching from OSV, not condition-aware probes. There is no tagged release yet, so you build from source. Verdicts come from deterministic probes, never from an LLM.</div>
+<p style="margin-top:18px"><b>Your source code never leaves the machine that runs guet.</b> For package advisories it sends installed package names and versions to OSV.dev; feeds are queried by CVE id or product. <code>GUET_NO_APPROVE=1</code> makes every approve and accept command refuse, so an agent can run guet without being able to approve a rule or accept a risk. Secrets are read from the environment or from files, never from arguments, and never printed.</p></section>
+</main>
+
+<footer><div class="wrap"><span>MIT licensed</span><a href="https://github.com/javimosch/guet">Source</a><a href="https://github.com/javimosch/guet/blob/main/docs/VISION.md">Vision</a><a href="https://github.com/javimosch/guet/blob/main/docs/ROADMAP.md">Roadmap</a><a href="https://github.com/javimosch/guet/blob/main/docs/ORIGIN.md">Origin</a><a href="https://github.com/javimosch/guet/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/javimosch/guet/blob/main/SECURITY.md">Security</a></div></footer>
+</body></html>

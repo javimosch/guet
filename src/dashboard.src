@@ -325,6 +325,38 @@ func dash_data(a) {
 	return Dash{schema: 1, generated_at: now, title: title, demo: has_flag(a, "--demo"), policy: pol, kpis: k, teams: teams, trend: l.history, findings: finds, activity: acts, repos: dash_repos(sdir, finds, l.updated), links_at: ldoc.updated, links_src: ldoc.sources, pkg_rules: pk, approvals: apl}
 }
 
+type PagePart struct {
+	part   int
+	parts  int
+	size   int
+	sha256 string
+	b64    string
+}
+
+// slice k of the page in pieces of sz bytes (at least 1000), base64 so every slice is plain ASCII whatever the host does to the bytes in transit,
+// with the page's total size and sha256 so the reader can check it put the page back together
+func page_part(page, k, sz) {
+	if sz < 1000 {
+		sz = 1000
+	}
+	b := bytes(page)
+	n := len(b)
+	parts := (n + sz - 1) / sz
+	if parts < 1 {
+		parts = 1
+	}
+	lo := n
+	hi := n
+	if k >= 0 && k < parts {
+		lo = k * sz
+		hi = lo + sz
+		if hi > n {
+			hi = n
+		}
+	}
+	return PagePart{part: k, parts: parts, size: n, sha256: sha256(page), b64: base64_encode_bytes(bytes_sub(b, lo, hi))}
+}
+
 func dashboard_cmd(a) {
 	sub := ""
 	if len(a) > 2 {
@@ -338,7 +370,18 @@ func dashboard_cmd(a) {
 		// one self-contained document: the template with the data inlined (no hart, no fetch), for hosts that embed it (an html widget)
 		tpl := dash_template()
 		data := replace(json(dash_data(a)), "<", "\\u003c")
-		println(replace(tpl, "<script>", "<script>window.HART_DATA=" + data + ";</script>\n<script>"))
+		page := replace(tpl, "<script>", "<script>window.HART_DATA=" + data + ";</script>\n<script>")
+		pk := opt(a, "--part")
+		if pk != "" {
+			// a host that caps a command's output (the RemoteFS client keeps about 200 kB) fetches the page in slices and checks the hash (bytes, base64)
+			sz := 120000
+			if opt(a, "--part-size") != "" {
+				sz = parse_int(opt(a, "--part-size"))
+			}
+			println(json(page_part(page, parse_int(pk), sz)))
+			exit(0)
+		}
+		println(page)
 		exit(0)
 	}
 	if sub == "data" {
@@ -348,5 +391,5 @@ func dashboard_cmd(a) {
 	if sub == "publish" {
 		dashboard_publish(a)
 	}
-	usage("dashboard subcommands: data [--state-dir D --feeds-dir F --title T --demo] | html | page [same flags] | publish --state-dir D --owner O")
+	usage("dashboard subcommands: data [--state-dir D --feeds-dir F --title T --demo] | html | page [same flags] [--part K --part-size BYTES] | publish --state-dir D --owner O")
 }

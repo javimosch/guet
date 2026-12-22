@@ -16,6 +16,18 @@ jq -e '.kpis.pending_rules==2' "$T/data.json" >/dev/null || fail "pending_rules 
 # decision log: every ack/accept/reopen, newest first, with who and why; --limit
 $BIN triage log --state-dir "$T/s" | jq -e 'length>=1 and (map(.ts)|. == (sort|reverse)) and all(.[]; .by!="" and .repo!="" and .cve!="")' >/dev/null || fail "triage log shape/order"
 [ "$($BIN triage log --state-dir "$T/s" --limit 1 | jq length)" = 1 ] || fail "triage log --limit"
+# the page in slices, for a host that caps a command'"'"'s output: the slices put back together are the page, the hash says so, every slice plain ASCII
+PF="--state-dir $T/s --feeds-dir test/dash-feeds --now $NOW"
+$BIN dashboard page $PF > "$T/page.html" || fail "dashboard page"
+PARTS=$($BIN dashboard page $PF --part 0 --part-size 4000 | jq -r .parts) || fail "page --part"
+[ "$PARTS" -ge 5 ] || fail "page --part-size 4000 should give several slices, got $PARTS"
+: > "$T/joined.html"; K=0; while [ "$K" -lt "$PARTS" ]; do
+  $BIN dashboard page $PF --part "$K" --part-size 4000 > "$T/part.json" || fail "page --part $K"
+  jq -e '.part=='"$K"' and .parts=='"$PARTS"' and (.b64|length)>0 and (.b64|length)<=5400 and (.b64|test("^[A-Za-z0-9+/=]*$"))' "$T/part.json" >/dev/null || fail "slice $K shape"
+  jq -r .b64 "$T/part.json" | base64 -d >> "$T/joined.html"; K=$((K+1)); done
+[ "$(sha256sum < "$T/joined.html" | cut -d' ' -f1)" = "$($BIN dashboard page $PF --part 0 --part-size 4000 | jq -r .sha256)" ] || fail "slices do not add up to the page hash"
+cmp -s "$T/joined.html" "$T/page.html" || [ "$(wc -c < "$T/joined.html")" = "$(( $(wc -c < "$T/page.html") - 1 ))" ] || fail "slices differ from the page"
+[ "$($BIN dashboard page $PF --part 99 --part-size 4000 | jq -r '.b64|length')" = 0 ] || fail "a slice past the end must be empty"
 # privacy: no filesystem paths, no secrets, only what the page needs
 grep -q '/tmp\|/home' "$T/data.json" && fail "data leaks filesystem paths"
 [ "$(wc -c < "$T/data.json")" -lt 20000 ] || fail "data blob unexpectedly large"

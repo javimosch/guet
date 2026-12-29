@@ -1,0 +1,50 @@
+// Test helper for test/store-integration.sh (never shipped in guet): list, count and drop the SELFTEST collections of the store.
+// It reuses guet's own config parser (same env: GUET_STORE, GUET_STORE_USER, GUET_STORE_PASS_FILE, GUET_STORE_PREFIX).
+// usage: store-it-admin list | count SUFFIX | drop        (drop refuses unless the prefix is guet_selftest_<digits>_)
+func main() {
+	a := args()
+	c, err := st_cfg(env("GUET_STORE"), env("GUET_STORE_USER"), env("GUET_STORE_PASS_FILE"), "", env("GUET_STORE_PREFIX"), "0", false, false)
+	if err != "" || !c.on {
+		eprintln("admin: " + err)
+		exit(2)
+	}
+	G_ST = c
+	e := be_up()
+	if e != "" {
+		eprintln("admin: " + e)
+		exit(6)
+	}
+	if len(a) < 2 {
+		exit(2)
+	}
+	if a[1] == "count" && len(a) > 2 {
+		println(str(mcount(G_STC, c.db, c.prefix+a[2])))
+		exit(0)
+	}
+	// the only collections ever looked at or dropped are those that start with the configured prefix
+	if !regex_match(c.prefix, "^guet_selftest_[0-9]+_$") {
+		eprintln("admin: refusing: the prefix is not guet_selftest_<digits>_")
+		exit(2)
+	}
+	cmd := bson_str(bson_i32(bson_new(), "listCollections", 1), "$db", c.db)
+	reply := mcmd(G_STC, bson_finish(cmd))
+	batch, _ := json_get(reply, ".cursor.firstBatch")
+	names := []string{}
+	for _, x := range parse(batch, []StColl{}) {
+		if has_prefix(x.name, c.prefix) {
+			names = append(names, x.name)
+		}
+	}
+	if a[1] == "list" {
+		println(join(names, " "))
+		exit(0)
+	}
+	if a[1] == "drop" {
+		for _, n := range names {
+			mdrop(G_STC, c.db, n)
+		}
+		println(str(len(names)))
+		exit(0)
+	}
+	exit(2)
+}

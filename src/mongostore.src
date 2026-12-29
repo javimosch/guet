@@ -1,0 +1,842 @@
+// mongostore.src — MongoDB as guet's durable store (S1). See docs/store.md.
+// Option B: MongoDB is the system of record, the local state dir is the working copy AND the outbox. A human action is written
+// locally first, then flushed here best-effort; the store layer never deletes or rewrites a local decision/rule file.
+// Everything that touches the wire sits behind five be_* functions, so tests run against an in-memory fake (ST_FAKE).
+//
+// Needs framework/json.src, framework/bson.src, framework/mongo.src (resolved from the machin binary, >= 0.154.0).
+
+type StCfg struct {
+	on       bool
+	host     string
+	port     int
+	db       string
+	authdb   string
+	user     string
+	pass     string
+	ns       string
+	prefix   string
+	required bool
+}
+
+// Fld is one field of a document: t 0 = string (s), t 1 = integer (n).
+type Fld struct {
+	k string
+	s string
+	n int
+	t int
+}
+
+// StRead is what a stored document is read back as (missing fields stay zero).
+type StRead struct {
+	_id    string
+	ws     string
+	v      int
+	ts     int
+	name   string
+	kind   string
+	id     string
+	body   string
+	line   string
+	rts    int
+	repo   string
+	cve    string
+	action string
+}
+
+type StUps struct {
+	index int
+}
+
+type StColl struct {
+	name string
+}
+
+var G_ST = StCfg{on: false, host: "", port: 0, db: "", authdb: "", user: "", pass: "", ns: "ws", prefix: "guet_", required: false}
+var G_STC = MongoConn{}
+var G_STUP = 0
+var G_STERR = ""
+var ST_FAKE = false
+var ST_FDOCS = make(map[string]string)
+var ST_SCHEMA = 1
+
+// ---------- configuration (pure) ----------
+
+func st_argv_has_pass(a) {
+	for _, x := range a {
+		if has_prefix(x, "--store-pass") && x != "--store-pass-file" {
+			return true
+		}
+		if has_prefix(x, "--store-pw") || has_prefix(x, "--store-secret") {
+			return true
+		}
+	}
+	return false
+}
+
+// st_cfg parses the settings. url "" = no store (cfg.on false). A password is only ever read from passfile.
+// Returns (cfg, err); err != "" means a refusal the caller reports with exit 2.
+func st_cfg(url, user, passfile, ns, prefix, req, argv_pass, env_pass) {
+	c := StCfg{on: false, host: "", port: 0, db: "", authdb: "", user: "", pass: "", ns: "ws", prefix: "guet_", required: false}
+	if argv_pass {
+		return c, "a store password in the command line is refused (it shows in ps and shell history): put it in a file (mode 0600) and pass --store-pass-file / GUET_STORE_PASS_FILE"
+	}
+	if env_pass {
+		return c, "a store password in an environment variable (GUET_STORE_PASS*) is refused: put it in a file (mode 0600) and pass GUET_STORE_PASS_FILE"
+	}
+	if req == "1" && url == "" {
+		return c, "--store-required needs a store: pass --store host:port/db (or GUET_STORE)"
+	}
+	if url == "" {
+		return c, ""
+	}
+	if index(url, "@") >= 0 {
+		return c, "credentials in the store address are refused: use host:port/db, GUET_STORE_USER and GUET_STORE_PASS_FILE"
+	}
+	if index(url, "://") >= 0 {
+		return c, "the store address is host:port/db (no scheme), e.g. db.example.org:27017/guet"
+	}
+	rest := url
+	authdb := ""
+	qi := index(rest, "?")
+	if qi >= 0 {
+		q := substr(rest, qi+1, len(rest))
+		rest = substr(rest, 0, qi)
+		if has_prefix(q, "authSource=") {
+			authdb = substr(q, 11, len(q))
+		} else {
+			return c, "unsupported option in the store address (only ?authSource=NAME is understood)"
+		}
+	}
+	si := index(rest, "/")
+	if si < 0 {
+		return c, "the store address needs a database: host:port/db"
+	}
+	hp := substr(rest, 0, si)
+	db := substr(rest, si+1, len(rest))
+	ci := index(hp, ":")
+	if ci < 0 {
+		return c, "the store address needs a port: host:port/db"
+	}
+	host := substr(hp, 0, ci)
+	port := parse_int(substr(hp, ci+1, len(hp)))
+	if !regex_match(host, "^[A-Za-z0-9.-]{1,253}$") {
+		return c, "invalid host in the store address"
+	}
+	if !regex_match(substr(hp, ci+1, len(hp)), "^[0-9]{1,5}$") || port < 1 || port > 65535 {
+		return c, "invalid port in the store address"
+	}
+	if !regex_match(db, "^[A-Za-z0-9_-]{1,64}$") {
+		return c, "invalid database name in the store address (letters, digits, _ and - only)"
+	}
+	if authdb != "" && !regex_match(authdb, "^[A-Za-z0-9_-]{1,64}$") {
+		return c, "invalid authSource name"
+	}
+	if ns == "" {
+		ns = "ws"
+	}
+	if !regex_match(ns, "^[A-Za-z0-9_.-]{1,40}$") {
+		return c, "invalid --store-ns (letters, digits, . _ - ; max 40)"
+	}
+	if prefix == "" {
+		prefix = "guet_"
+	}
+	if !regex_match(prefix, "^[a-z0-9_]{1,40}$") {
+		return c, "invalid GUET_STORE_PREFIX (lowercase letters, digits and _ only)"
+	}
+	pass := ""
+	if passfile != "" {
+		k, _, _ := stat(passfile)
+		if k != 1 {
+			return c, "the store password file is missing or not a regular file"
+		}
+		pass = trim(read_file(passfile))
+		if pass == "" {
+			return c, "the store password file is empty"
+		}
+	}
+	if user != "" && pass == "" {
+		return c, "GUET_STORE_USER is set but no password file: set GUET_STORE_PASS_FILE"
+	}
+	if user == "" && pass != "" {
+		return c, "a store password file is set but no user: set GUET_STORE_USER"
+	}
+	if authdb == "" {
+		authdb = db
+	}
+	c.on = true
+	c.host = host
+	c.port = port
+	c.db = db
+	c.authdb = authdb
+	c.user = user
+	c.pass = pass
+	c.ns = ns
+	c.prefix = prefix
+	c.required = req == "1"
+	return c, ""
+}
+
+func st_coll(name) {
+	return G_ST.prefix + name
+}
+
+// ---------- ids and document shaping (pure) ----------
+
+func st_id_decision(ns, name) {
+	return ns + ":" + name
+}
+
+func st_id_rule(ns, kind, id) {
+	return ns + ":" + kind + ":" + id
+}
+
+func st_id_line(ns, line) {
+	return ns + ":" + sha256(line)
+}
+
+func st_safe_name(n) {
+	return regex_match(n, "^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$") && index(n, "..") < 0
+}
+
+func st_rule_kind_ok(k) {
+	return k == "pending" || k == "approved" || k == "rejected"
+}
+
+func fld_s(k, v) {
+	return Fld{k: k, s: v, n: 0, t: 0}
+}
+
+func fld_n(k, v) {
+	return Fld{k: k, s: "", n: v, t: 1}
+}
+
+func st_flds_decision(ns, name, body, ts) {
+	repo := ""
+	cve := ""
+	action := ""
+	by := ""
+	if json_valid(body) {
+		repo, _ = json_get(body, ".repo")
+		cve, _ = json_get(body, ".cve")
+		action, _ = json_get(body, ".action")
+		by, _ = json_get(body, ".by")
+	}
+	return []Fld{fld_s("ws", ns), fld_n("v", ST_SCHEMA), fld_n("ts", ts), fld_s("name", name), fld_s("repo", st_unq(repo)), fld_s("cve", st_unq(cve)), fld_s("action", st_unq(action)), fld_s("by", st_unq(by)), fld_s("body", body)}
+}
+
+func st_flds_rule(ns, kind, id, body, ts) {
+	return []Fld{fld_s("ws", ns), fld_n("v", ST_SCHEMA), fld_n("ts", ts), fld_s("kind", kind), fld_s("id", id), fld_s("body", body)}
+}
+
+func st_flds_line(ns, line, ts) {
+	rts := 0
+	if json_valid(line) {
+		t, _ := json_get(line, ".ts")
+		rts = parse_int(t)
+	}
+	return []Fld{fld_s("ws", ns), fld_n("v", ST_SCHEMA), fld_n("ts", ts), fld_n("rts", rts), fld_s("line", line)}
+}
+
+// json_get returns strings quoted on some paths; st_unq strips one pair of quotes when present.
+func st_unq(s) {
+	if len(s) >= 2 && has_prefix(s, "\"") && has_suffix(s, "\"") {
+		return parse(s, "")
+	}
+	return s
+}
+
+func st_json(f) {
+	parts := []string{}
+	for _, x := range f {
+		if x.t == 1 {
+			parts = append(parts, json_quote(x.k)+":"+str(x.n))
+		} else {
+			parts = append(parts, json_quote(x.k)+":"+json_quote(x.s))
+		}
+	}
+	return "{" + join(parts, ",") + "}"
+}
+
+func st_bson(f) {
+	b := bson_new()
+	for _, x := range f {
+		if x.t == 1 {
+			b = bson_i64(b, x.k, x.n)
+		} else {
+			b = bson_str(b, x.k, x.s)
+		}
+	}
+	return bson_finish(b)
+}
+
+// ---------- the backend (five functions; the only place that knows the wire) ----------
+
+func be_up() {
+	if ST_FAKE {
+		return ""
+	}
+	if G_STUP == 1 {
+		return ""
+	}
+	if G_STUP == -1 {
+		return G_STERR
+	}
+	fd := dial(G_ST.host, G_ST.port)
+	if fd < 0 {
+		G_STUP = -1
+		G_STERR = "cannot reach the store"
+		return G_STERR
+	}
+	socket_timeout(fd, 10000)
+	G_STC = mongo_attach(fd)
+	if G_ST.user != "" {
+		e := mauth_err(G_STC, G_ST.authdb, G_ST.user, G_ST.pass)
+		if e != "" {
+			G_STUP = -1
+			G_STERR = "authentication failed (wrong user, password or auth database): " + e
+			return G_STERR
+		}
+	}
+	G_STUP = 1
+	return ""
+}
+
+func be_bulk_cmd(coll, ids, docs) {
+	arr := bson_new()
+	i := 0
+	for i < len(ids) {
+		q := bson_finish(bson_str(bson_new(), "_id", ids[i]))
+		u := bson_finish(bson_subdoc(bson_new(), "$setOnInsert", docs[i]))
+		e := bson_subdoc(bson_new(), "q", q)
+		e = bson_subdoc(e, "u", u)
+		e = bson_bool(e, "upsert", 1)
+		e = bson_bool(e, "multi", 0)
+		arr = bson_subdoc(arr, str(i), bson_finish(e))
+		i = i + 1
+	}
+	b := bson_str(bson_new(), "update", coll)
+	b = bson_subarr(b, "updates", bson_finish(arr))
+	b = bson_bool(b, "ordered", 0)
+	b = bson_str(b, "$db", G_ST.db)
+	return bson_finish(b)
+}
+
+// be_upsert inserts the documents that do not exist yet (never overwrites). Returns (inserted, err).
+func be_upsert(coll, ids, flds) {
+	inserted := 0
+	if len(ids) == 0 {
+		return 0, ""
+	}
+	e := be_up()
+	if e != "" {
+		return 0, e
+	}
+	if ST_FAKE {
+		i := 0
+		for i < len(ids) {
+			fk := coll + "|" + ids[i]
+			if !has(ST_FDOCS, fk) {
+				d := st_json(flds[i])
+				ST_FDOCS[fk] = "{" + "\"_id\":" + json_quote(ids[i]) + "," + substr(d, 1, len(d))
+				inserted = inserted + 1
+			}
+			i = i + 1
+		}
+		return inserted, ""
+	}
+	i := 0
+	for i < len(ids) {
+		j := i + 100
+		if j > len(ids) {
+			j = len(ids)
+		}
+		cids := ids[i:j]
+		docs := []bytes{}
+		k := i
+		for k < j {
+			docs = append(docs, st_bson(flds[k]))
+			k = k + 1
+		}
+		reply := mcmd(G_STC, be_bulk_cmd(coll, cids, docs))
+		err := mongo_errtext(reply)
+		if err != "" {
+			return inserted, st_clean_err(err)
+		}
+		ups, _ := json_get(reply, ".upserted")
+		if ups != "" {
+			inserted = inserted + len(parse(ups, []StUps{}))
+		}
+		i = j
+	}
+	return inserted, ""
+}
+
+// be_list returns every document of the namespace in the collection as a JSON array string.
+func be_list(coll) {
+	e := be_up()
+	if e != "" {
+		return "[]", e
+	}
+	if ST_FAKE {
+		out := []string{}
+		for _, k := range sort(keys(ST_FDOCS)) {
+			if has_prefix(k, coll+"|"+G_ST.ns+":") {
+				out = append(out, ST_FDOCS[k])
+			}
+		}
+		return "[" + join(out, ",") + "]", ""
+	}
+	filter := bson_finish(bson_str(bson_new(), "ws", G_ST.ns))
+	docs, err := mfindx_err(G_STC, G_ST.db, coll, filter, bson_new(), 0)
+	if err != "" {
+		return "[]", st_clean_err(err)
+	}
+	return docs, ""
+}
+
+func be_index(coll, name, kd, unique) {
+	if ST_FAKE {
+		return ""
+	}
+	e := be_up()
+	if e != "" {
+		return e
+	}
+	err := mindex_err(G_STC, G_ST.db, coll, name, kd, unique)
+	return st_clean_err(err)
+}
+
+func st_clean_err(e) {
+	if e == "" {
+		return ""
+	}
+	if mongo_errcode(e) == 13 || mongo_errcode(e) == 18 {
+		return "not authorized or authentication failed: " + e
+	}
+	return e
+}
+
+func st_ensure_indexes() {
+	errs := []string{}
+	k1 := bson_finish(bson_i32(bson_i32(bson_i32(bson_i32(bson_new(), "ws", 1), "repo", 1), "cve", 1), "ts", 1))
+	k2 := bson_finish(bson_i32(bson_i32(bson_i32(bson_new(), "ws", 1), "kind", 1), "id", 1))
+	k3 := bson_finish(bson_i32(bson_i32(bson_new(), "ws", 1), "rts", -1))
+	k4 := bson_finish(bson_i32(bson_new(), "ws", 1))
+	for _, e := range []string{
+		be_index(st_coll("decisions"), "ws_repo_cve_ts", k1, 0),
+		be_index(st_coll("rules"), "ws_kind_id", k2, 1),
+		be_index(st_coll("approvals"), "ws_rts", k3, 0),
+		be_index(st_coll("scans"), "ws_rts", k3, 0),
+		be_index(st_coll("ledger"), "ws", k4, 0),
+		be_index(st_coll("meta"), "ws", k4, 0)} {
+		if e != "" {
+			errs = append(errs, e)
+		}
+	}
+	return errs
+}
+
+// ---------- reading local state ----------
+
+func st_kind(p) {
+	k, _, _ := stat(p)
+	return k
+}
+
+func st_local_decisions(sd) {
+	names := []string{}
+	td := sd + "/triage"
+	if st_kind(td) != 2 {
+		return names
+	}
+	for _, n := range sort(list_dir(td)) {
+		if has_suffix(n, ".json") && st_safe_name(n) {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+func st_local_lines(path) {
+	out := []string{}
+	for _, l := range split(read_file(path), "\n") {
+		if len(l) > 2 && json_valid(l) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// ---------- push ----------
+
+type StRep struct {
+	kind      string
+	local     int
+	pushed    int
+	existing  int
+	pulled    int
+	same      int
+	conflicts []string
+	skipped   []string
+	error     string
+}
+
+func st_rep(kind) {
+	return StRep{kind: kind, local: 0, pushed: 0, existing: 0, pulled: 0, same: 0, conflicts: []string{}, skipped: []string{}, error: ""}
+}
+
+func st_push_decisions(sd) {
+	r := st_rep("decisions")
+	ids := []string{}
+	fl := [][]Fld{}
+	ts := now_ms()
+	for _, n := range st_local_decisions(sd) {
+		ids = append(ids, st_id_decision(G_ST.ns, n))
+		fl = append(fl, st_flds_decision(G_ST.ns, n, read_file(sd+"/triage/"+n), ts))
+	}
+	r.local = len(ids)
+	ins, e := be_upsert(st_coll("decisions"), ids, fl)
+	r.pushed = ins
+	r.existing = len(ids) - ins
+	r.error = e
+	return r
+}
+
+func st_push_rules(rd) {
+	r := st_rep("rules")
+	if rd == "" {
+		return r
+	}
+	ids := []string{}
+	fl := [][]Fld{}
+	ts := now_ms()
+	for _, kind := range []string{"pending", "approved", "rejected"} {
+		d := rd + "/" + kind
+		if st_kind(d) != 2 {
+			continue
+		}
+		for _, n := range sort(list_dir(d)) {
+			if !has_suffix(n, ".json") || !st_safe_name(n) {
+				continue
+			}
+			id := substr(n, 0, len(n)-5)
+			ids = append(ids, st_id_rule(G_ST.ns, kind, id))
+			fl = append(fl, st_flds_rule(G_ST.ns, kind, id, read_file(d+"/"+n), ts))
+		}
+	}
+	r.local = len(ids)
+	ins, e := be_upsert(st_coll("rules"), ids, fl)
+	r.pushed = ins
+	r.existing = len(ids) - ins
+	r.error = e
+	return r
+}
+
+func st_push_lines(kind, path) {
+	r := st_rep(kind)
+	ids := []string{}
+	fl := [][]Fld{}
+	ts := now_ms()
+	for _, l := range st_local_lines(path) {
+		ids = append(ids, st_id_line(G_ST.ns, l))
+		fl = append(fl, st_flds_line(G_ST.ns, l, ts))
+	}
+	r.local = len(ids)
+	ins, e := be_upsert(st_coll(kind), ids, fl)
+	r.pushed = ins
+	r.existing = len(ids) - ins
+	r.error = e
+	return r
+}
+
+// st_push_all is also the adoption: the first push of an existing state dir uploads everything not yet in the store.
+func st_push_all(sd, rd) {
+	reps := []StRep{}
+	e := be_up()
+	if e != "" {
+		r := st_rep("connect")
+		r.error = e
+		return []StRep{r}
+	}
+	ie := st_ensure_indexes()
+	reps = append(reps, st_push_decisions(sd))
+	reps = append(reps, st_push_rules(rd))
+	reps = append(reps, st_push_lines("approvals", sd+"/approvals.ndjson"))
+	reps = append(reps, st_push_lines("scans", sd+"/scans.ndjson"))
+	if len(ie) > 0 {
+		r := st_rep("indexes")
+		r.error = join(ie, "; ")
+		reps = append(reps, r)
+	}
+	return reps
+}
+
+// ---------- pull (merge what is missing locally; never overwrite) ----------
+
+// st_put writes a new local file atomically (tmp + rename). It refuses to replace an existing file.
+func st_put(path, body) {
+	if st_kind(path) == 1 {
+		return false
+	}
+	tmp := path + ".store-tmp"
+	write_file(tmp, body)
+	rename(tmp, path)
+	return true
+}
+
+func st_pull_decisions(sd, dry) {
+	r := st_rep("decisions")
+	docs, e := be_list(st_coll("decisions"))
+	if e != "" {
+		r.error = e
+		return r
+	}
+	td := sd + "/triage"
+	if !dry {
+		mkdir(sd)
+		mkdir(td)
+	}
+	for _, d := range parse(docs, []StRead{}) {
+		r.local = r.local + 1
+		if d._id != st_id_decision(G_ST.ns, d.name) || !st_safe_name(d.name) || !has_suffix(d.name, ".json") {
+			r.skipped = append(r.skipped, d._id)
+			continue
+		}
+		p := td + "/" + d.name
+		if st_kind(p) == 1 {
+			if read_file(p) == d.body {
+				r.same = r.same + 1
+			} else {
+				r.conflicts = append(r.conflicts, d.name)
+			}
+			continue
+		}
+		if !dry {
+			st_put(p, d.body)
+		}
+		r.pulled = r.pulled + 1
+	}
+	return r
+}
+
+func st_pull_rules(rd, dry) {
+	r := st_rep("rules")
+	if rd == "" {
+		return r
+	}
+	docs, e := be_list(st_coll("rules"))
+	if e != "" {
+		r.error = e
+		return r
+	}
+	all := parse(docs, []StRead{})
+	decided := make(map[string]bool)
+	for _, d := range all {
+		if d.kind == "approved" || d.kind == "rejected" {
+			decided[d.id] = true
+		}
+	}
+	if !dry {
+		for _, s := range []string{"", "/pending", "/approved", "/rejected"} {
+			mkdir(rd + s)
+		}
+	}
+	for _, d := range all {
+		r.local = r.local + 1
+		if !st_rule_kind_ok(d.kind) || !st_safe_name(d.id) || d._id != st_id_rule(G_ST.ns, d.kind, d.id) {
+			r.skipped = append(r.skipped, d._id)
+			continue
+		}
+		p := rd + "/" + d.kind + "/" + d.id + ".json"
+		if st_kind(p) == 1 {
+			if read_file(p) == d.body {
+				r.same = r.same + 1
+			} else {
+				r.conflicts = append(r.conflicts, d.kind+"/"+d.id)
+			}
+			continue
+		}
+		// a pending proposal that was later approved or rejected (remotely or locally) is history, not a task
+		if d.kind == "pending" && (decided[d.id] || st_kind(rd+"/approved/"+d.id+".json") == 1 || st_kind(rd+"/rejected/"+d.id+".json") == 1) {
+			r.same = r.same + 1
+			continue
+		}
+		if !dry && st_kind(rd+"/"+d.kind) == 2 {
+			st_put(p, d.body)
+		}
+		r.pulled = r.pulled + 1
+	}
+	return r
+}
+
+// st_pull_lines merges the log lines missing locally, ordered by record time (the file is a log: union, no loss).
+func st_pull_lines(kind, path, dry) {
+	r := st_rep(kind)
+	docs, e := be_list(st_coll(kind))
+	if e != "" {
+		r.error = e
+		return r
+	}
+	have := make(map[string]bool)
+	lines := st_local_lines(path)
+	for _, l := range lines {
+		have[st_id_line(G_ST.ns, l)] = true
+	}
+	added := []string{}
+	for _, d := range parse(docs, []StRead{}) {
+		r.local = r.local + 1
+		if d._id != st_id_line(G_ST.ns, d.line) || !json_valid(d.line) {
+			r.skipped = append(r.skipped, d._id)
+			continue
+		}
+		if have[d._id] {
+			r.same = r.same + 1
+			continue
+		}
+		have[d._id] = true
+		added = append(added, d.line)
+		r.pulled = r.pulled + 1
+	}
+	if len(added) > 0 && !dry {
+		all := []string{}
+		for _, l := range lines {
+			all = append(all, l)
+		}
+		for _, l := range added {
+			all = append(all, l)
+		}
+		all = st_sort_lines(all)
+		tmp := path + ".store-tmp"
+		write_file(tmp, join(all, "\n")+"\n")
+		rename(tmp, path)
+	}
+	return r
+}
+
+// st_sort_lines: stable insertion sort by the record's ts (logs are short: <= 1000 lines).
+func st_sort_lines(ls) {
+	ts := []int{}
+	for _, l := range ls {
+		t, _ := json_get(l, ".ts")
+		ts = append(ts, parse_int(t))
+	}
+	idx := []int{}
+	i := 0
+	for i < len(ls) {
+		j := len(idx)
+		idx = append(idx, i)
+		for j > 0 && ts[idx[j-1]] > ts[i] {
+			idx[j] = idx[j-1]
+			j = j - 1
+		}
+		idx[j] = i
+		i = i + 1
+	}
+	out := []string{}
+	for _, x := range idx {
+		out = append(out, ls[x])
+	}
+	return out
+}
+
+func st_pull_all(sd, rd, dry) {
+	e := be_up()
+	if e != "" {
+		r := st_rep("connect")
+		r.error = e
+		return []StRep{r}
+	}
+	return []StRep{st_pull_decisions(sd, dry), st_pull_rules(rd, dry), st_pull_lines("approvals", sd+"/approvals.ndjson", dry), st_pull_lines("scans", sd+"/scans.ndjson", dry)}
+}
+
+// ---------- the hook used by the local write paths ----------
+
+func st_base(p) {
+	parts := split(p, "/")
+	return parts[len(parts)-1]
+}
+
+func st_parent(p) {
+	parts := split(p, "/")
+	if len(parts) < 2 {
+		return ""
+	}
+	return parts[len(parts)-2]
+}
+
+// st_flush_one pushes the one document a local write just produced. kind: decision (ref = file path), rule (ref = file path under
+// pending|approved|rejected), approval or scan (ref = the log line).
+func st_flush_one(kind, ref) {
+	ts := now_ms()
+	ids := []string{}
+	fl := [][]Fld{}
+	coll := ""
+	if kind == "decision" {
+		n := st_base(ref)
+		if !st_safe_name(n) {
+			return "unsafe decision file name"
+		}
+		coll = "decisions"
+		ids = append(ids, st_id_decision(G_ST.ns, n))
+		fl = append(fl, st_flds_decision(G_ST.ns, n, read_file(ref), ts))
+	} else if kind == "rule" {
+		n := st_base(ref)
+		k := st_parent(ref)
+		if !st_rule_kind_ok(k) || !has_suffix(n, ".json") || !st_safe_name(n) {
+			return "unsafe rule path"
+		}
+		id := substr(n, 0, len(n)-5)
+		coll = "rules"
+		ids = append(ids, st_id_rule(G_ST.ns, k, id))
+		fl = append(fl, st_flds_rule(G_ST.ns, k, id, read_file(ref), ts))
+	} else if kind == "approval" || kind == "scan" {
+		coll = "approvals"
+		if kind == "scan" {
+			coll = "scans"
+		}
+		ids = append(ids, st_id_line(G_ST.ns, ref))
+		fl = append(fl, st_flds_line(G_ST.ns, ref, ts))
+	} else {
+		return "unknown kind " + kind
+	}
+	_, e := be_upsert(st_coll(coll), ids, fl)
+	return e
+}
+
+func st_warn(msg) {
+	eprintln("guet: store: " + msg + " — the change is saved locally; `guet store push` syncs it later")
+	if G_ST.required {
+		eprintln("guet: store: --store-required is set, stopping")
+		exit(6)
+	}
+}
+
+// store_after_write: call right after a human action was written locally. A no-op without a configured store.
+// Offline = one warning on stderr and carry on; with --store-required the command exits 6 (the local write stays).
+func store_after_write(kind, ref) {
+	if !G_ST.on {
+		return 0
+	}
+	if G_STUP == -1 {
+		if G_ST.required {
+			st_warn(G_STERR)
+		}
+		return 0
+	}
+	e := st_flush_one(kind, ref)
+	if e != "" {
+		if G_STUP != 1 {
+			G_STUP = -1
+			G_STERR = e
+		}
+		st_warn(e)
+	}
+	return 0
+}
+
+func store_after_write_many(kind, refs) {
+	for _, r := range refs {
+		store_after_write(kind, r)
+	}
+	return 0
+}

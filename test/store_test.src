@@ -1,0 +1,189 @@
+// Pure tests of src/mongostore.src: no network. The backend is the in-memory fake (ST_FAKE). Run by test/store.sh.
+func sh_(p, body) {
+	write_file(p, body)
+}
+
+func fresh(tag) {
+	T := env("GUET_ST_TMP") + "/" + tag
+	mkdir(T)
+	return T
+}
+
+func fake_on(ns) {
+	ST_FAKE = true
+	ST_FDOCS = make(map[string]string)
+	c, _ := st_cfg("db.example.org:27017/guet", "", "", ns, "", "0", false, false)
+	G_ST = c
+}
+
+func main() {
+	// ---- ids are deterministic and namespaced
+	assert_eq_str(st_id_decision("ws", "17-ack-a-CVE-1.json"), "ws:17-ack-a-CVE-1.json", "decision id")
+	assert_eq_str(st_id_rule("ws", "approved", "CVE-2026-1"), "ws:approved:CVE-2026-1", "rule id")
+	assert_eq_str(st_id_line("ws", "{\"a\":1}"), "ws:" + sha256("{\"a\":1}"), "line id")
+	assert_eq_str(st_id_line("ws", "x"), st_id_line("ws", "x"), "line id stable")
+	assert(st_id_line("ws", "x") != st_id_line("other", "x"), "ns separates ids")
+
+	// ---- config
+	c, e := st_cfg("", "", "", "", "", "0", false, false)
+	assert(!c.on && e == "", "no store = off, no error")
+	c, e = st_cfg("db.example.org:27017/guet", "", "", "", "", "0", false, false)
+	assert(c.on && e == "", "valid address")
+	assert_eq_str(c.host, "db.example.org", "host")
+	assert_eq_int(c.port, 27017, "port")
+	assert_eq_str(c.db, "guet", "db")
+	assert_eq_str(c.ns, "ws", "default ns")
+	assert_eq_str(c.prefix, "guet_", "default prefix")
+	assert_eq_str(c.authdb, "guet", "authdb defaults to db")
+	c, e = st_cfg("h.example.org:1/d?authSource=admin", "", "", "team-a", "guet_selftest_1_", "1", false, false)
+	assert_eq_str(c.authdb, "admin", "authSource")
+	assert_eq_str(c.ns, "team-a", "ns override")
+	assert_eq_str(c.prefix, "guet_selftest_1_", "prefix override")
+	assert(c.required, "required flag")
+	_, e = st_cfg("u:p@h.example.org:1/d", "", "", "", "", "0", false, false)
+	assert(index(e, "credentials in the store address") >= 0, "creds in url refused")
+	_, e = st_cfg("mongodb://h.example.org:1/d", "", "", "", "", "0", false, false)
+	assert(e != "", "scheme refused")
+	_, e = st_cfg("h.example.org/d", "", "", "", "", "0", false, false)
+	assert(e != "", "missing port refused")
+	_, e = st_cfg("h.example.org:99999/d", "", "", "", "", "0", false, false)
+	assert(e != "", "bad port refused")
+	_, e = st_cfg("h.example.org:1/d$x", "", "", "", "", "0", false, false)
+	assert(e != "", "bad db refused")
+	_, e = st_cfg("h.example.org:1/d", "", "", "a:b", "", "0", false, false)
+	assert(e != "", "ns with colon refused")
+	_, e = st_cfg("h.example.org:1/d", "", "", "", "Guet-", "0", false, false)
+	assert(e != "", "bad prefix refused")
+	_, e = st_cfg("h.example.org:1/d", "", "", "", "", "0", true, false)
+	assert(index(e, "command line") >= 0, "argv password refused")
+	_, e = st_cfg("", "", "", "", "", "0", true, false)
+	assert(e != "", "argv password refused even without a store")
+	_, e = st_cfg("h.example.org:1/d", "", "", "", "", "0", false, true)
+	assert(index(e, "environment variable") >= 0, "env password refused")
+	_, e = st_cfg("", "", "", "", "", "1", false, false)
+	assert(e != "", "--store-required without a store refused")
+	_, e = st_cfg("h.example.org:1/d", "bob", "", "", "", "0", false, false)
+	assert(index(e, "no password file") >= 0, "user without password file refused")
+	_, e = st_cfg("h.example.org:1/d", "bob", "/nonexistent/pw", "", "", "0", false, false)
+	assert(index(e, "missing") >= 0, "missing password file refused")
+	T0 := fresh("cfg")
+	sh_(T0+"/pw", "s3cret\n")
+	c, e = st_cfg("h.example.org:1/d", "bob", T0+"/pw", "", "", "0", false, false)
+	assert(e == "" && c.pass == "s3cret" && c.user == "bob", "password read from the file, trimmed")
+	assert(!st_argv_has_pass([]string{"guet", "x", "--store-pass-file", "f"}), "pass-file is fine")
+	assert(st_argv_has_pass([]string{"guet", "x", "--store-pass", "pw"}), "--store-pass refused")
+	assert(st_argv_has_pass([]string{"guet", "x", "--store-password=pw"}), "--store-password refused")
+
+	// ---- document shaping
+	body := "{\"id\":\"1\",\"ts\":5,\"action\":\"ack\",\"repo\":\"acme\",\"cve\":\"CVE-2026-1\",\"by\":\"marie\",\"reason\":\"r\",\"until\":0,\"eta\":0}"
+	fake_on("ws")
+	f := st_flds_decision("ws", "1-ack-acme-CVE-2026-1.json", body, 99)
+	j := st_json(f)
+	assert(json_valid(j), "decision doc is valid json")
+	g, _ := json_get(j, ".repo")
+	assert_eq_str(st_unq(g), "acme", "repo field")
+	v, _ := json_get(j, ".v")
+	assert_eq_str(v, "1", "schema version 1")
+	tt, _ := json_get(j, ".ts")
+	assert_eq_str(tt, "99", "push ts")
+	b, _ := json_get(j, ".body")
+	assert_eq_str(st_unq(b), body, "body kept verbatim")
+	assert(len(st_bson(f)) > 50, "bson built")
+	lf := st_json(st_flds_line("ws", "{\"ts\":42,\"by\":\"x\"}", 7))
+	rt, _ := json_get(lf, ".rts")
+	assert_eq_str(rt, "42", "record ts extracted for lines")
+	assert(st_safe_name("a-1.json") && !st_safe_name("../x.json") && !st_safe_name("a/b") && !st_safe_name("a..b"), "safe names")
+
+	// ---- adoption, idempotence, pull, conflicts, against the fake
+	A := fresh("a")
+	mkdir(A+"/s")
+	mkdir(A+"/s/triage")
+	mkdir(A+"/r")
+	for _, k := range []string{"pending", "approved", "rejected"} {
+		mkdir(A + "/r/" + k)
+	}
+	sh_(A+"/s/triage/1-ack-acme-CVE-2026-1.json", body)
+	sh_(A+"/s/triage/2-accept-shop-CVE-2026-2.json", "{\"action\":\"accept\",\"repo\":\"shop\",\"cve\":\"CVE-2026-2\",\"by\":\"j\",\"ts\":6}")
+	sh_(A+"/r/approved/CVE-2026-9.json", "{\"cve\":\"CVE-2026-9\",\"approved_by\":\"marie\"}")
+	sh_(A+"/r/pending/CVE-2026-9.json", "{\"cve\":\"CVE-2026-9\"}")
+	sh_(A+"/r/pending/CVE-2026-8.json", "{\"cve\":\"CVE-2026-8\"}")
+	sh_(A+"/s/approvals.ndjson", "{\"ts\":30,\"by\":\"a\"}\n{\"ts\":10,\"by\":\"b\"}\n")
+	sh_(A+"/s/scans.ndjson", "{\"ts\":20,\"repo\":\"all\"}\n")
+	reps := st_push_all(A+"/s", A+"/r")
+	assert_eq_int(reps[0].pushed, 2, "adoption pushes both decisions")
+	assert_eq_int(reps[1].pushed, 3, "adoption pushes the three rule files")
+	assert_eq_int(reps[2].pushed, 2, "adoption pushes approvals")
+	assert_eq_int(reps[3].pushed, 1, "adoption pushes scans")
+	n1 := len(keys(ST_FDOCS))
+	assert_eq_int(n1, 8, "eight documents")
+	reps = st_push_all(A+"/s", A+"/r")
+	assert_eq_int(reps[0].pushed + reps[1].pushed + reps[2].pushed + reps[3].pushed, 0, "second push changes nothing")
+	assert_eq_int(reps[0].existing, 2, "second push sees them as existing")
+	assert_eq_int(len(keys(ST_FDOCS)), n1, "no new documents")
+	// an existing document is never overwritten, even if the local file changed
+	sh_(A+"/s/triage/1-ack-acme-CVE-2026-1.json", body+" ")
+	st_push_decisions(A+"/s")
+	d1, _ := json_get(ST_FDOCS["guet_decisions|ws:1-ack-acme-CVE-2026-1.json"], ".body")
+	assert_eq_str(st_unq(d1), body, "stored decision is immutable")
+
+	// pull into an empty dir
+	P := fresh("p")
+	mkdir(P+"/s")
+	reps = st_pull_all(P+"/s", P+"/r", false)
+	assert_eq_int(reps[0].pulled, 2, "pull decisions")
+	assert_eq_str(read_file(P+"/s/triage/2-accept-shop-CVE-2026-2.json"), read_file(A+"/s/triage/2-accept-shop-CVE-2026-2.json"), "decision restored byte for byte")
+	assert_eq_int(reps[1].pulled, 2, "pull rules: approved + the still-pending one, not the decided pending")
+	assert(st_kind(P+"/r/approved/CVE-2026-9.json") == 1, "approved rule restored")
+	assert(st_kind(P+"/r/pending/CVE-2026-9.json") != 1, "pending rule that was approved is not resurrected")
+	assert(st_kind(P+"/r/pending/CVE-2026-8.json") == 1, "other pending rule restored")
+	assert_eq_str(read_file(P+"/s/approvals.ndjson"), "{\"ts\":10,\"by\":\"b\"}\n{\"ts\":30,\"by\":\"a\"}\n", "approvals restored sorted by record time")
+	reps = st_pull_all(P+"/s", P+"/r", false)
+	assert_eq_int(reps[0].pulled + reps[1].pulled + reps[2].pulled + reps[3].pulled, 0, "second pull changes nothing")
+	assert_eq_int(reps[0].same, 2, "second pull: identical")
+
+	// merge: a local-only log line stays, a missing remote one is added; dry run writes nothing
+	M := fresh("m")
+	mkdir(M+"/s")
+	sh_(M+"/s/approvals.ndjson", "{\"ts\":20,\"by\":\"local\"}\n")
+	reps = st_pull_all(M+"/s", "", true)
+	assert_eq_int(reps[2].pulled, 2, "dry run counts what a pull would add")
+	assert_eq_str(read_file(M+"/s/approvals.ndjson"), "{\"ts\":20,\"by\":\"local\"}\n", "dry run writes nothing")
+	reps = st_pull_all(M+"/s", "", false)
+	assert_eq_str(read_file(M+"/s/approvals.ndjson"), "{\"ts\":10,\"by\":\"b\"}\n{\"ts\":20,\"by\":\"local\"}\n{\"ts\":30,\"by\":\"a\"}\n", "union by line, ordered by record time")
+
+	// conflict: same _id, different content: reported, neither side changed
+	sh_(M+"/s/triage/1-ack-acme-CVE-2026-1.json", "{\"different\":true}")
+	rc := st_pull_decisions(M+"/s", false)
+	assert_eq_int(len(rc.conflicts), 1, "conflict reported")
+	assert_eq_str(rc.conflicts[0], "1-ack-acme-CVE-2026-1.json", "conflict names the file")
+	assert_eq_str(read_file(M+"/s/triage/1-ack-acme-CVE-2026-1.json"), "{\"different\":true}", "local file untouched")
+	d2, _ := json_get(ST_FDOCS["guet_decisions|ws:1-ack-acme-CVE-2026-1.json"], ".body")
+	assert_eq_str(st_unq(d2), body, "stored document untouched")
+
+	// hostile remote data: a traversal name or a mismatched _id is skipped, nothing is written outside the state dir
+	ST_FDOCS["guet_decisions|ws:../evil.json"] = "{\"_id\":\"ws:../evil.json\",\"ws\":\"ws\",\"name\":\"../evil.json\",\"body\":\"x\"}"
+	ST_FDOCS["guet_decisions|ws:ok.json"] = "{\"_id\":\"ws:other.json\",\"ws\":\"ws\",\"name\":\"ok.json\",\"body\":\"x\"}"
+	X := fresh("x")
+	mkdir(X+"/s")
+	r1 := st_pull_decisions(X+"/s", false)
+	assert_eq_int(len(r1.skipped), 2, "hostile documents skipped")
+	assert(st_kind(X+"/evil.json") != 1 && st_kind(X+"/s/evil.json") != 1, "nothing written outside triage")
+
+	// namespaces are isolated
+	fake_on("other")
+	R2 := st_pull_decisions(X+"/s2", true)
+	assert_eq_int(R2.local, 0, "another namespace sees nothing")
+
+	// the hook is a no-op without a store, and pushes one document with one
+	G_ST.on = false
+	store_after_write("decision", A+"/s/triage/1-ack-acme-CVE-2026-1.json")
+	assert_eq_int(len(keys(ST_FDOCS)), 0, "hook without a store does nothing")
+	fake_on("ws")
+	store_after_write("decision", A+"/s/triage/2-accept-shop-CVE-2026-2.json")
+	store_after_write("decision", A+"/s/triage/2-accept-shop-CVE-2026-2.json")
+	store_after_write("rule", A+"/r/approved/CVE-2026-9.json")
+	store_after_write("approval", "{\"ts\":1}")
+	store_after_write("scan", "{\"ts\":2}")
+	assert_eq_int(len(keys(ST_FDOCS)), 4, "hook pushes once per document")
+	test_summary()
+}

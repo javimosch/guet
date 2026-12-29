@@ -51,6 +51,7 @@ func appr_log(sd, rec) {
 		lines = append(lines, json(r))
 	}
 	write_file(sd+"/approvals.ndjson", join(lines, "\n")+"\n")
+	store_after_write("approval", json(rec))
 	return 1
 }
 

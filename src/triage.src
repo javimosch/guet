@@ -512,7 +512,9 @@ func triage_paths(a) {
 func write_dec(td, d) {
 	mkdir(td)
 	nm := regex_replace(d.repo+"-"+d.cve, "[^A-Za-z0-9._-]", "_")
-	write_file(td+"/"+str(now_ms())+"-"+d.action+"-"+nm+".json", json(d))
+	dp := td + "/" + str(now_ms()) + "-" + d.action + "-" + nm + ".json"
+	write_file(dp, json(d))
+	store_after_write("decision", dp)
 }
 
 func triage_rows(led, decs, pol, now) {

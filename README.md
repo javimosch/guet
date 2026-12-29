@@ -71,6 +71,8 @@ bin/guet dashboard page --state-dir ./state > findings.html
 
 Run `bin/guet guide` for every command, option and exit code.
 
+Optional durable store: set `GUET_STORE=host:port/db` (password from `GUET_STORE_PASS_FILE`) and decisions, rules, approvals and the scan log are also kept in MongoDB; the state directory stays the working copy and offline work carries on. See [docs/store.md](docs/store.md) (plain TCP in v1: read the security notes).
+
 ## Safety
 
 - Verdicts come from deterministic probes over code, config and SBOMs, never from an LLM.

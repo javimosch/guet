@@ -53,12 +53,14 @@ func scan_log(sd, repo, result, code, aff, lik, note) {
 	if secs < 0 {
 		secs = 0
 	}
-	recs = append(recs, ScanRec{ts: now(), repo: repo, by: G_SCAN_BY, trigger: G_SCAN_TRIGGER, result: result, code: code, affected: aff, likely: lik, secs: secs, note: cut_text(note, 200)})
+	nrec := ScanRec{ts: now(), repo: repo, by: G_SCAN_BY, trigger: G_SCAN_TRIGGER, result: result, code: code, affected: aff, likely: lik, secs: secs, note: cut_text(note, 200)}
+	recs = append(recs, nrec)
 	lines := []string{}
 	for _, r := range recs {
 		lines = append(lines, json(r))
 	}
 	write_file(sd+"/scans.ndjson", join(lines, "\n")+"\n")
+	store_after_write("scan", json(nrec))
 }
 
 func scans_cmd(a) {

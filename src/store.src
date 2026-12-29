@@ -135,6 +135,7 @@ func rules_cmd(a) {
 		}
 		r.proposed_at = now()
 		write_file(RULES_DIR+"/pending/"+r.cve+".json", json(r))
+		store_after_write("rule", RULES_DIR+"/pending/"+r.cve+".json")
 		println("{\"proposed\":\"" + r.cve + "\",\"state\":\"pending\",\"next\":\"a human must run: guet rules approve " + r.cve + " --by NAME\"}")
 		exit(0)
 	}
@@ -302,6 +303,7 @@ func rules_cmd(a) {
 			write_file(RULES_DIR+"/approved/"+r.cve+".json", json(r))
 			remove(RULES_DIR + "/pending/" + r.cve + ".json")
 			done = append(done, r.cve)
+			store_after_write("rule", RULES_DIR+"/approved/"+r.cve+".json")
 		}
 		appr_log(state_of(a), ApprRec{ts: now(), by: by, action: "approve", min_severity: to_lower(opt(a, "--min-severity")), count: len(done), ref: 0, cves: done})
 		println("{\"approved\":" + str(len(done)) + ",\"by\":" + json_quote(by) + ",\"min_severity\":" + json_quote(opt(a, "--min-severity")) + ",\"below_threshold\":" + str(below) + ",\"no_severity\":" + str(nosev) + ",\"skipped\":" + json(skipped) + ",\"cves\":" + json(done) + "}")
@@ -332,6 +334,7 @@ func rules_cmd(a) {
 		r.approved_at = now()
 		write_file(RULES_DIR+"/approved/"+a[3]+".json", json(r))
 		remove(p)
+		store_after_write("rule", RULES_DIR+"/approved/"+a[3]+".json")
 		println("{\"approved\":\"" + a[3] + "\",\"by\":\"" + by + "\"}")
 		exit(0)
 	}
@@ -346,6 +349,7 @@ func rules_cmd(a) {
 		r.reject_note = opt(a, "--reason")
 		write_file(RULES_DIR+"/rejected/"+a[3]+".json", json(r))
 		remove(p)
+		store_after_write("rule", RULES_DIR+"/rejected/"+a[3]+".json")
 		println("{\"rejected\":\"" + a[3] + "\"}")
 		exit(0)
 	}

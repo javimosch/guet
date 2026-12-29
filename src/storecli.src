@@ -1,0 +1,84 @@
+// storecli.src — wiring of the store settings into the CLI (flags + environment) and the minimal `guet store` verbs of S1.
+// The password is only ever read from a file; a password in argv, in the address or in an environment variable is refused.
+
+func store_init(a) {
+	url := opt(a, "--store")
+	if url == "" {
+		url = env("GUET_STORE")
+	}
+	user := opt(a, "--store-user")
+	if user == "" {
+		user = env("GUET_STORE_USER")
+	}
+	pf := opt(a, "--store-pass-file")
+	if pf == "" {
+		pf = env("GUET_STORE_PASS_FILE")
+	}
+	ns := opt(a, "--store-ns")
+	if ns == "" {
+		ns = env("GUET_STORE_NS")
+	}
+	req := "0"
+	if has_flag(a, "--store-required") || env("GUET_STORE_REQUIRED") == "1" {
+		req = "1"
+	}
+	envpass := env("GUET_STORE_PASS") != "" || env("GUET_STORE_PASSWORD") != ""
+	c, err := st_cfg(url, user, pf, ns, env("GUET_STORE_PREFIX"), req, st_argv_has_pass(a), envpass)
+	if err != "" {
+		eprintln("guet: store: " + err)
+		exit(2)
+	}
+	G_ST = c
+}
+
+func st_reps_json(reps) {
+	out := []string{}
+	failed := false
+	for _, r := range reps {
+		out = append(out, json(r))
+		if r.error != "" {
+			failed = true
+		}
+	}
+	return "[" + join(out, ",") + "]", failed
+}
+
+// guet store push|pull|check --state-dir D [--rules-dir R] [--dry-run]   (S1: the minimum to adopt, sync and verify; S2 extends it)
+func store_cmd(a) {
+	sd := state_of(a)
+	if len(a) < 3 || sd == "" || !(a[2] == "push" || a[2] == "pull" || a[2] == "check") {
+		usage("guet store push|pull|check --state-dir D [--rules-dir R] [--dry-run] (with --store host:port/db)")
+	}
+	if !G_ST.on {
+		eprintln("guet: store: not configured (--store host:port/db or GUET_STORE)")
+		exit(2)
+	}
+	if a[2] == "check" {
+		e := be_up()
+		if e != "" {
+			eprintln("guet: store: " + e)
+			exit(6)
+		}
+		errs := st_ensure_indexes()
+		println("{\"store\":\"ok\",\"ns\":" + json_quote(G_ST.ns) + ",\"prefix\":" + json_quote(G_ST.prefix) + ",\"index_errors\":" + json(errs) + "}")
+		exit(0)
+	}
+	reps := []StRep{}
+	if a[2] == "push" {
+		reps = st_push_all(sd, RULES_DIR)
+	} else {
+		reps = st_pull_all(sd, RULES_DIR, has_flag(a, "--dry-run"))
+	}
+	js, failed := st_reps_json(reps)
+	println(js)
+	for _, r := range reps {
+		if len(r.conflicts) > 0 {
+			eprintln("guet: store: " + str(len(r.conflicts)) + " " + r.kind + " conflict(s): a local file differs from the stored document; neither was changed")
+			exit(7)
+		}
+	}
+	if failed {
+		exit(6)
+	}
+	exit(0)
+}

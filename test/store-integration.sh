@@ -15,7 +15,7 @@ ok=0; bad=0
 chk() { if [ "$1" = 0 ]; then ok=$((ok + 1)); else bad=$((bad + 1)); echo "FAIL: $2"; fi; }
 eq() { [ "$1" = "$2" ]; chk $? "$3 (got '$1', want '$2')"; }
 S="$T/state"; WS="$T/ws"; R="$T/rules"
-sh test/mkstate.sh "$S" "$WS" >/dev/null
+env -u GUET_STORE sh test/mkstate.sh "$S" "$WS" >/dev/null   # the fixture must not talk to the store
 mkdir -p "$R/pending" "$R/approved" "$R/rejected"
 printf '{"cve":"CVE-2026-9","approved_by":"x"}' > "$R/approved/CVE-2026-9.json"
 printf '{"cve":"CVE-2026-8"}' > "$R/pending/CVE-2026-8.json"
@@ -26,7 +26,7 @@ push() { "$BIN" store push --state-dir "$S" --rules-dir "$R" "$@"; }
 sum() { jq -r "[.[]|.$1]|add"; }
 
 echo "-- check + adoption push"
-"$BIN" store check >/dev/null 2>"$T/e"; chk $? "store check: $(head -c 200 "$T/e")"
+"$BIN" store check --state-dir "$S" >/dev/null 2>"$T/e"; chk $? "store check: $(head -c 200 "$T/e")"
 push > "$T/p1" 2>"$T/e"; chk $? "first push: $(head -c 200 "$T/e")"
 eq "$(sum pushed < "$T/p1")" $((nd + 2 + 1 + 2)) "adoption uploads everything"
 echo "-- second push is idempotent"
@@ -55,7 +55,7 @@ echo "-- namespaces are isolated"
 "$BIN" store pull --state-dir "$T/other" --store-ns other > "$T/pl4" 2>&1; eq "$(sum local < "$T/pl4")" 0 "another namespace sees nothing"
 echo "-- wrong password"
 printf 'definitely-wrong' > "$T/badpw"; chmod 600 "$T/badpw"
-GUET_STORE_PASS_FILE="$T/badpw" "$BIN" store check > "$T/o" 2>"$T/e"; eq $? 6 "wrong password exits 6"
+GUET_STORE_PASS_FILE="$T/badpw" "$BIN" store check --state-dir "$S" > "$T/o" 2>"$T/e"; eq $? 6 "wrong password exits 6"
 grep -qi 'authentication failed' "$T/e"; chk $? "wrong password message: $(head -c 200 "$T/e")"
 grep -q 'definitely-wrong' "$T/e" "$T/o" 2>/dev/null; [ $? -ne 0 ]; chk $? "password never echoed"
 echo "-- store down"

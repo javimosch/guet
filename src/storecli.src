@@ -46,7 +46,7 @@ func st_reps_json(reps) {
 // guet store push|pull|check --state-dir D [--rules-dir R] [--dry-run]   (S1: the minimum to adopt, sync and verify; S2 extends it)
 func store_cmd(a) {
 	sd := state_of(a)
-	if len(a) < 3 || sd == "" || !(a[2] == "push" || a[2] == "pull" || a[2] == "check") {
+	if len(a) < 3 || !(a[2] == "push" || a[2] == "pull" || a[2] == "check") || (sd == "" && a[2] != "check") {
 		usage("guet store push|pull|check --state-dir D [--rules-dir R] [--dry-run] (with --store host:port/db)")
 	}
 	if !G_ST.on {

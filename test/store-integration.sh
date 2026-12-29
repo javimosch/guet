@@ -9,7 +9,17 @@ T=$(mktemp -d); BIN=$(pwd)/bin/guet
 export GUET_STORE_PREFIX="guet_selftest_$(date +%s)_"
 ADM="$T/admin"
 machin encode framework/json.src framework/bson.src framework/mongo.src src/mongostore.src test/store-it-admin.src > "$T/admin.mfl" && machin build "$T/admin.mfl" -o "$ADM" >/dev/null || { echo "cannot build the admin helper"; exit 2; }
-cleanup() { "$ADM" drop >/dev/null 2>&1; left=$("$ADM" list 2>/dev/null); [ -z "$left" ] || echo "store-integration: LEFTOVER collections: $left"; rm -rf "$T"; }
+cleanup() {
+	"$ADM" drop >/dev/null 2>&1
+	left=$("$ADM" list 2>&1); rc=$?
+	rm -rf "$T"
+	if [ "$rc" != 0 ]; then
+		# never report a clean state that was not verified (a dead tunnel makes drop and list fail silently)
+		echo "store-integration: CLEANUP NOT VERIFIED (admin list exit $rc): collections starting with ${GUET_STORE_PREFIX} may remain"
+		exit 3
+	fi
+	[ -z "$left" ] || { echo "store-integration: LEFTOVER collections: $left"; exit 3; }
+}
 trap cleanup EXIT
 ok=0; bad=0
 chk() { if [ "$1" = 0 ]; then ok=$((ok + 1)); else bad=$((bad + 1)); echo "FAIL: $2"; fi; }
